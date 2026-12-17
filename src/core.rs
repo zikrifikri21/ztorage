@@ -530,6 +530,8 @@ mod tests {
         assert!(super::move_core(&op, "fs", "docs", "docs/pics/x", true).await.is_err());
         super::move_core(&op, "fs", "docs/pics/a.txt", "a2.txt", false).await.unwrap();
         assert!(op.exists("a2.txt").await.unwrap());
+        let st = op.stat("a2.txt").await.unwrap();
+        assert_eq!(op.read("a2.txt").await.unwrap().to_vec(), b"hello", "content after move (stat size {})", st.content_length());
 
         // read: download the folder back out
         let out = base.join("out");
