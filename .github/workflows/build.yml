@@ -21,7 +21,7 @@ jobs:
       - name: Version
         run: echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
       - run: ./packaging/macos/build-dmg.sh "$VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: macos, path: dist/*.dmg, if-no-files-found: error }
 
   windows:
@@ -39,7 +39,7 @@ jobs:
           Copy-Item target/release/ztorage.exe dist/Ztorage.exe
           Copy-Item LICENSE, README.md dist/
           Compress-Archive -Path dist/Ztorage.exe, dist/LICENSE, dist/README.md -DestinationPath "dist/Ztorage-$v-windows-x64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/*.zip, if-no-files-found: error }
 
   linux:
@@ -52,7 +52,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
       - run: cargo install cargo-deb --locked
       - run: cargo deb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: linux, path: target/debian/*.deb, if-no-files-found: error }
 
   release:
