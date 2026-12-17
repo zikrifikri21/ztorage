@@ -337,6 +337,8 @@ pub async fn download_core(
                     last = std::time::Instant::now();
                 }
             }
+            // tokio::fs::File buffers writes in the background; without this a quick close can leave the file short or empty
+            f.flush().await.map_err(E)?;
             Ok(())
         }
         .await;
