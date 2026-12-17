@@ -1,0 +1,113 @@
+//! Overview page: your connected storage as cards.
+use crate::{
+    app::*,
+    icons::icon,
+    ui::{self, Kind},
+};
+use egui::{Align, Align2, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
+
+impl App {
+    pub fn home_view(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            Frame::new().inner_margin(Margin::same(PAGE_PAD as i8)).show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(1232.0));
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(RichText::new("Your storage").font(FontId::new(24.0, crate::theme::semibold())));
+                        ui.label(ui::muted(&p, "All your connected storage in one place."));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                        if ui::button(ui, &p, Kind::Primary, Some("plus"), "Connect storage").clicked() {
+                            self.open_connect();
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                if self.conns.is_empty() {
+                    self.empty_state(ui);
+                    return;
+                }
+                let gap = 16.0;
+                let cols = (((ui.available_width() + gap) / (272.0 + gap)).floor() as usize).max(1);
+                let w = (ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32;
+                let mut open = None;
+                let mut remove = None;
+                for row in self.conns.chunks(cols) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for c in row {
+                            let label = self.presets.iter().find(|x| x.id == c.kind).map(|x| x.label).unwrap_or("");
+                            ui.allocate_ui(vec2(w, 0.0), |ui| {
+                                card_frame(&p).inner_margin(Margin::same(20)).show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(w - 42.0);
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(w - 42.0 - 52.0);
+                                                ui.spacing_mut().item_spacing.y = 4.0;
+                                                ui.add(egui::Label::new(ui::strong(&c.name).size(16.0)).truncate());
+                                                ui.label(ui::muted(&p, label));
+                                            });
+                                            let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                                            ui.painter().circle_filled(r.center(), 18.0, p.muted);
+                                            ui.painter().text(
+                                                r.center(),
+                                                Align2::CENTER_CENTER,
+                                                label.chars().next().unwrap_or('?').to_uppercase().to_string(),
+                                                FontId::proportional(14.0),
+                                                p.foreground,
+                                            );
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            if ui::button(ui, &p, Kind::Outline, None, "Browse files").clicked() {
+                                                open = Some(c.id.clone());
+                                            }
+                                            if ui::icon_button(ui, &p, Kind::Ghost, "trash-2", &format!("Remove {}", c.name)).clicked() {
+                                                remove = Some(c.clone());
+                                            }
+                                        });
+                                    });
+                                });
+                            });
+                        }
+                    });
+                }
+                if let Some(id) = open {
+                    self.browse(&id, "/");
+                }
+                if let Some(c) = remove {
+                    self.dialog = Some(Dialog::Confirm {
+                        title: format!("Remove “{}”?", c.name),
+                        desc: "Your files stay where they are; only the saved connection and its keys are deleted.".into(),
+                        label: "Remove".into(),
+                        action: ConfirmAction::RemoveConn(c.id),
+                    });
+                }
+            });
+        });
+    }
+
+    fn empty_state(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        card_frame(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(40.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                ui.painter().rect_filled(r, 12.0, p.muted);
+                icon("cloud-server", 24.0, p.muted_fg).paint_at(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(24.0)));
+                ui.label(ui::strong("No storage connected yet").size(16.0));
+                ui.label(ui::muted(&p, "Connect S3, DigitalOcean Spaces, Google Drive, Dropbox or a local folder."));
+                ui.add_space(4.0);
+                if ui::button(ui, &p, Kind::Primary, None, "Connect storage").clicked() {
+                    self.open_connect();
+                }
+                ui.add_space(40.0);
+            });
+        });
+        let _ = pos2(0.0, 0.0);
+    }
+}

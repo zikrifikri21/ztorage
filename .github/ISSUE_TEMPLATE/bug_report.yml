@@ -1,0 +1,43 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Never paste access keys, tokens or full bucket names.** Redact them first.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Connect… 2. Open folder… 3. …"
+    validations: { required: true }
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      options: [AWS S3, DigitalOcean Spaces, S3-compatible, Google Drive, Dropbox, Local folder, Not provider-specific]
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Ztorage version
+      placeholder: "0.1.0 (the version in the release you downloaded)"
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows 11, Windows 10, macOS (Apple Silicon), macOS (Intel), Linux]
+    validations: { required: true }
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Folder size, file types, error messages, screenshots (redacted).

@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and the project adheres to [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0]
+
+### Changed
+- The interface is native (Rust + [egui](https://github.com/emilk/egui)); there is no embedded browser or WebView any more. This roughly halves memory use.
+
+### Added
+- Connect AWS S3, DigitalOcean Spaces, S3-compatible services, Google Drive, Dropbox and local folders. Credentials are kept in the OS keychain.
+- Streaming file listing for large folders, sorting, and filters by name, type (extension suggestions), modified date and size.
+- Search through every subfolder, with live progress and Stop.
+- Preview for images and text inside the app; videos, audio and PDFs open in your default app.
+- Create folders, upload files and folders (button or drag and drop from the file manager), download, rename, move (drag and drop) and delete, with marquee selection and a context menu.
+- Light and dark themes built from the logo colour; every text and UI colour pair meets WCAG 2.2 AA.
+- Release builds for macOS (universal .dmg), Windows (.zip) and Linux (.deb) made by GitHub Actions.

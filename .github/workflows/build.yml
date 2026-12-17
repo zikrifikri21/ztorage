@@ -1,0 +1,70 @@
+# Builds installers on real macOS, Windows and Linux runners.
+# - Push a tag like v0.1.0  -> publishes a DRAFT GitHub Release with every file. Review it, then publish.
+# - "Run workflow" button   -> builds only; files appear under the run's Artifacts.
+name: Build installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Version
+        run: echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+      - run: ./packaging/macos/build-dmg.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with: { name: macos, path: dist/*.dmg, if-no-files-found: error }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Build and zip
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          cargo build --release
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/ztorage.exe dist/Ztorage.exe
+          Copy-Item LICENSE, README.md dist/
+          Compress-Archive -Path dist/Ztorage.exe, dist/LICENSE, dist/README.md -DestinationPath "dist/Ztorage-$v-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*.zip, if-no-files-found: error }
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: cargo install cargo-deb --locked
+      - run: cargo deb
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: target/debian/*.deb, if-no-files-found: error }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: Ztorage ${{ github.ref_name }}
+          body: See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md). macOS users, see the install note in the README.
+          files: files/*

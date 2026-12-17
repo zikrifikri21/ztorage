@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Ztorage
+Comment=One desktop app for all your cloud storage
+Exec=ztorage
+Icon=ztorage
+Terminal=false
+Categories=Utility;FileTools;Network;
+StartupWMClass=ztorage

@@ -1,0 +1,10 @@
+/target
+/dist
+*.log
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json
+
+# Claude Code local settings
+.claude/
