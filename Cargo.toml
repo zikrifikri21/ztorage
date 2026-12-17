@@ -29,6 +29,13 @@ egui = { version = "0.38.1", default-features = false }
 [build-dependencies]
 winresource = "0.1"
 
+# Debug builds only keep line numbers (not full symbols); this cuts target/ size several times over.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true
