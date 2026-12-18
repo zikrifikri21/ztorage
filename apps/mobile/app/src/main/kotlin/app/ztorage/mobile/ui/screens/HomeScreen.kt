@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +50,7 @@ import app.ztorage.mobile.ui.ShellActions
 import app.ztorage.mobile.ui.components.FileRow
 import app.ztorage.mobile.ui.components.FolderCard
 import app.ztorage.mobile.ui.components.Motion
+import app.ztorage.mobile.ui.components.SkeletonHome
 import app.ztorage.mobile.ui.components.ZIcon
 import app.ztorage.mobile.ui.components.formatSize
 import app.ztorage.mobile.ui.components.springClick
@@ -91,9 +93,7 @@ fun HomeScreen(contentPadding: PaddingValues, host: ShellActions) {
     val data = ui
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         if (data == null) {
-            Box(Modifier.background(MaterialTheme.colorScheme.background).padding(contentPadding).fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { SkeletonHome(contentPadding) }
             return@CompositionLocalProvider
         }
         val seeAll = { host.openFolder(LOCAL_ID, "/") }

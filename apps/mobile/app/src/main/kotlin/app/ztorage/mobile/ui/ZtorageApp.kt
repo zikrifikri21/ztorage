@@ -18,7 +18,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -256,6 +258,11 @@ private fun ZtorageMain() {
             AnimatedContent(NavKey(tab, top, stack.size), label = "nav", transitionSpec = {
                 // opening zooms in from the content, going back settles outwards; both on springs
                 val fwd = targetState.tab > initialState.tab || (targetState.tab == initialState.tab && targetState.depth > initialState.depth)
+                if (targetState.tab != initialState.tab) {
+                    // switching tabs: the page slides the same way the glass bubble in the tab bar does
+                    val dir = if (targetState.tab > initialState.tab) 1 else -1
+                    (slideInHorizontally(Motion.slide) { dir * it / 3 } + fadeIn(Motion.fade)) togetherWith (slideOutHorizontally(Motion.slide) { -dir * it / 3 } + fadeOut(Motion.fade))
+                } else
                 (fadeIn(Motion.fade) + scaleIn(Motion.pop, if (fwd) 0.88f else 1.1f)) togetherWith (fadeOut(Motion.fade) + scaleOut(Motion.pop, if (fwd) 1.1f else 0.88f))
             }) { k ->
                 val p = k.entry?.split("|", limit = 3)

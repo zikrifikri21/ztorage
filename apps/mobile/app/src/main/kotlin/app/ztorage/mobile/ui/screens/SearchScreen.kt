@@ -71,6 +71,7 @@ import app.ztorage.mobile.data.StorageRepository
 import app.ztorage.mobile.ui.ShellActions
 import app.ztorage.mobile.ui.components.FileRow
 import app.ztorage.mobile.ui.components.Motion
+import app.ztorage.mobile.ui.components.SkeletonRows
 import app.ztorage.mobile.ui.components.ZIcon
 import app.ztorage.mobile.ui.components.springClick
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -141,7 +142,7 @@ fun SearchScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
                 }) { s ->
                     when (s) {
                         SearchUi.Idle -> Hint("Type to search")
-                        SearchUi.Searching -> Hint("Searching…")
+                        SearchUi.Searching -> SkeletonRows(7, Modifier.padding(top = barTop + 124.dp))
                         is SearchUi.Done -> if (s.items.isEmpty()) Hint("No results") else LazyColumn(
                             contentPadding = PaddingValues(top = barTop + 124.dp, bottom = contentPadding.calculateBottomPadding()),
                             verticalArrangement = Arrangement.spacedBy(2.dp),

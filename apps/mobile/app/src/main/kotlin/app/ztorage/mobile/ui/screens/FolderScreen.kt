@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -72,7 +74,10 @@ import app.ztorage.mobile.ui.components.FileRow
 import app.ztorage.mobile.ui.components.FileTile
 import app.ztorage.mobile.ui.components.FolderCard
 import app.ztorage.mobile.ui.components.MenuItem
+import app.ztorage.mobile.ui.components.Bone
 import app.ztorage.mobile.ui.components.Motion
+import app.ztorage.mobile.ui.components.SkeletonGrid
+import app.ztorage.mobile.ui.components.SkeletonRows
 import app.ztorage.mobile.ui.components.Selectable
 import app.ztorage.mobile.ui.components.ZIcon
 import app.ztorage.mobile.ui.components.extColor
@@ -184,8 +189,11 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
 
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         if (l == null) {
-            Box(bg.padding(top = top), contentAlignment = Alignment.Center) {
-                Text(ui.error ?: "Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
+            if (ui.error != null) Box(bg.padding(top = top), contentAlignment = Alignment.Center) {
+                Text(ui.error!!, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
+            } else Column(bg.padding(top = top), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Bone(Modifier.padding(horizontal = 20.dp, vertical = 8.dp).width(180.dp).height(30.dp))
+                if (grid) SkeletonGrid() else SkeletonRows()
             }
             return@CompositionLocalProvider
         }
