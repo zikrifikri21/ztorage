@@ -27,8 +27,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-- Add or update a test for new Rust logic. `src/core.rs` has examples that run against a local folder, so they need no cloud account.
-- If you change colors, edit `src/theme.rs`. `cargo test` fails if a pair drops below WCAG 2.2 AA (4.5:1 for text, 3:1 for UI).
+- Add or update a test for new Rust logic. `crates/core/src/lib.rs` has examples that run against a local folder, so they need no cloud account.
+- If you change colors, edit `apps/desktop/src/theme.rs`. `cargo test` fails if a pair drops below WCAG 2.2 AA (4.5:1 for text, 3:1 for UI).
 - UI must stay keyboard accessible and have accessible names for icon-only buttons.
 - Update `CHANGELOG.md` under **Unreleased**.
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo-mark.png" alt="" width="120" />
+<img src="apps/desktop/assets/logo-mark.png" alt="" width="120" />
 
 # Ztorage
 
@@ -87,20 +87,26 @@ cargo run --release
 ```
 
 `cargo test` runs the tests (they use a local folder, so no cloud account is needed), and `cargo clippy --all-targets -- -D warnings` runs the linter.
-To build the macOS `.dmg` yourself, run `./packaging/macos/build-dmg.sh 0.1.0` on a Mac. The official files for all three systems are built by [`.github/workflows/build.yml`](.github/workflows/build.yml): push a tag like `v0.1.0` to get a draft release.
+To build the macOS `.dmg` yourself, run `./apps/desktop/packaging/macos/build-dmg.sh 0.1.0` from the repo root on a Mac. The official files for all three systems are built by [`.github/workflows/build.yml`](.github/workflows/build.yml): push a tag like `v0.1.0` to get a draft release.
 
 ## Project layout
 
 ```
-src/main.rs      Window setup
-src/core.rs      Backend: connections, listing, search, transfers, CRUD (OpenDAL, no UI code)
-src/app.rs       State, background tasks, sidebar, top bar
-src/files.rs     File list, filters, selection, drag and drop
-src/home.rs      Overview page
-src/dialogs.rs   Dialogs, preview, toasts
-src/theme.rs     Colors (WCAG-checked), fonts, egui styling
-assets/          Icons (Hugeicons), font (Plus Jakarta Sans), logo, app icons
-packaging/       macOS .app/.dmg script, Linux desktop entry
+crates/core/            Storage engine shared by every app: listing, search, transfers, CRUD (OpenDAL, no UI, no saved state)
+apps/desktop/           The desktop app (egui)
+  src/main.rs           Window setup
+  src/core.rs           Saved connections and settings (JSON + OS keyring); re-exports the engine
+  src/app.rs            State, panels, background tasks, sidebar, top bar
+  src/files.rs          File list, filters, selection, drag and drop
+  src/cards.rs          Card view
+  src/split.rs          Split panels, snap drag
+  src/home.rs           Overview page
+  src/settings.rs       Settings page
+  src/dialogs.rs        Dialogs, preview, toasts
+  src/theme.rs          Colors (WCAG-checked), fonts, egui styling
+  assets/               Icons (Hugeicons), font (Plus Jakarta Sans), logo, app icons
+  packaging/            macOS .app/.dmg script, Linux desktop entry
+apps/mobile/            The Android app (Kotlin + Jetpack Compose)
 ```
 
 Connection details are saved in `connections.json` in your user data folder, and secrets in the OS keychain.

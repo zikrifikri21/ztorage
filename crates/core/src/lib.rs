@@ -1,8 +1,9 @@
-//! Storage backend: connections, listing, search, transfers and file operations on top of Apache OpenDAL.
-//! No UI code lives here, so it is testable against a local folder.
+//! Storage engine shared by the desktop and mobile apps: listing, search, transfers and file operations on top of
+//! Apache OpenDAL. No UI and no saved state live here (no keyring, no data folder), so it is testable against a local folder
+//! and builds for Android too.
 use futures::TryStreamExt;
 use opendal::Operator;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     collections::HashMap,
     fs,
@@ -11,15 +12,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-type Opts = HashMap<String, String>;
-
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Conn {
-    pub id: String,
-    pub name: String,
-    pub kind: String,   // UI preset: aws, do, s3, gdrive, dropbox, fs
-    pub scheme: String, // opendal service: s3, gdrive, dropbox, fs
-}
+pub type Opts = HashMap<String, String>;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Entry {
@@ -28,54 +21,6 @@ pub struct Entry {
     pub is_dir: bool,
     pub size: u64,
     pub modified: Option<i64>,
-}
-
-// Connection list lives in a JSON file; the opts (keys, tokens) live only in the OS keyring.
-fn db() -> Result<PathBuf, String> {
-    let base = dirs::data_dir().ok_or("No data folder")?;
-    let dir = base.join("ztorage");
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join("connections.json");
-    // ponytail: one-time import from the pre-release webview build, which used this folder; drop after a few releases
-    let old = base.join("dev.ztorage.app").join("connections.json");
-    if !file.exists() && old.exists() {
-        let _ = fs::copy(old, &file);
-    }
-    Ok(file)
-}
-
-pub fn load() -> Result<Vec<Conn>, String> {
-    match fs::read_to_string(db()?) {
-        Ok(s) => serde_json::from_str(&s).map_err(|e| e.to_string()),
-        Err(_) => Ok(vec![]),
-    }
-}
-
-fn settings_file() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("ztorage").join("settings.json"))
-}
-pub fn load_settings<T: serde::de::DeserializeOwned + Default>() -> T {
-    // ponytail: generic only to keep core free of UI types
-    settings_file().and_then(|f| fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
-pub fn save_settings<T: Serialize>(s: &T) {
-    if let Some(f) = settings_file() {
-        let _ = fs::write(f, serde_json::to_string_pretty(s).unwrap());
-    }
-}
-
-pub fn save(c: &[Conn]) -> Result<(), String> {
-    fs::write(db()?, serde_json::to_string_pretty(c).unwrap()).map_err(|e| e.to_string())
-}
-
-fn secret(id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("ztorage", id).map_err(|e| e.to_string())
-}
-
-pub fn conn_op(id: &str) -> Result<(Operator, String), String> {
-    let c = load()?.into_iter().find(|c| c.id == id).ok_or("Unknown connection")?;
-    let opts: Opts = serde_json::from_str(&secret(id)?.get_password().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    Ok((operator(&c.scheme, opts)?, c.scheme))
 }
 
 pub fn operator(scheme: &str, opts: Opts) -> Result<Operator, String> {
@@ -426,28 +371,6 @@ pub fn cancel_transfer() {
     XFER_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Verifies the credentials by listing the root before anything is saved.
-pub async fn add_connection(name: String, kind: String, scheme: String, opts: Opts) -> Result<(Conn, Operator), String> {
-    let op = operator(&scheme, opts.clone())?;
-    // probe: stop after the first batch so a huge bucket does not delay connecting
-    stream(&op, "/", |_| false).await.map_err(|e| format!("Could not connect: {e}"))?;
-    let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-    secret(&id)?.set_password(&serde_json::to_string(&opts).unwrap()).map_err(|e| e.to_string())?;
-    let conn = Conn { id, name, kind, scheme };
-    let mut all = load()?;
-    all.push(conn.clone());
-    save(&all)?;
-    Ok((conn, op))
-}
-
-pub fn remove_connection(id: &str) -> Result<(), String> {
-    let mut all = load()?;
-    all.retain(|c| c.id != id);
-    save(&all)?;
-    let _ = secret(id)?.delete_credential();
-    Ok(())
-}
-
 /// Reads at most `limit` bytes of one file (for the preview).
 pub async fn read_file(op: &Operator, path: &str, limit: u64) -> Result<Vec<u8>, String> {
     let buf = op.read_with(path.trim_start_matches('/')).range(0..limit).await.map_err(|e| e.to_string())?;
@@ -506,7 +429,7 @@ mod tests {
         let r = all(&op, "/").await;
         assert!(r.iter().any(|e| e.name == "Cargo.toml" && !e.is_dir));
         assert!(r.iter().any(|e| e.name == "src" && e.is_dir));
-        assert!(all(&op, "/src").await.iter().any(|e| e.name == "core.rs"));
+        assert!(all(&op, "/src").await.iter().any(|e| e.name == "lib.rs"));
         assert!(all(&op, "/src").await.iter().all(|e| e.path.starts_with("src/")));
     }
 
@@ -514,15 +437,15 @@ mod tests {
     async fn searches_recursively() {
         let op = super::operator("fs", [("root".into(), ".".into())].into()).unwrap();
         let (mut got, mut scanned) = (vec![], 0);
-        super::scan(&op, "/", "core", &["rs".to_string()], |h| {
+        super::scan(&op, "/", "lib", &["rs".to_string()], |h| {
             got.extend(h.entries);
             scanned = h.scanned;
             true
         })
         .await
         .unwrap();
-        assert!(got.iter().any(|e| e.path == "src/core.rs"));
-        assert!(got.iter().all(|e| e.name.ends_with(".rs") && e.name.contains("core")));
+        assert!(got.iter().any(|e| e.path == "src/lib.rs"));
+        assert!(got.iter().all(|e| e.name.ends_with(".rs") && e.name.contains("lib")));
         assert!(scanned > got.len() as u64);
     }
 

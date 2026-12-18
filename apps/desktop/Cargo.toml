@@ -1,0 +1,50 @@
+[package]
+name = "ztorage"
+version = "0.2.1"
+description = "One desktop app for all your cloud storage: S3, DigitalOcean Spaces, Google Drive, Dropbox and local folders."
+authors = ["Ztorage contributors"]
+license = "MIT"
+repository = "https://github.com/zikrifikri21/ztorage"
+readme = "../../README.md"
+keywords = ["cloud-storage", "s3", "google-drive", "file-manager", "egui"]
+categories = ["filesystem", "gui"]
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+opendal = "0.60.0"
+ztorage-core = { path = "../../crates/core" }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "time"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+futures = { version = "0.3.34", default-features = false, features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+egui_extras = { version = "0.38.1", features = ["svg", "image"] }
+rfd = "0.18.0"
+chrono = "0.4.46"
+dirs = "7.0.0"
+open = "5.4.5"
+egui = { version = "0.38.1", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+# `cargo deb` (used by the release workflow)
+[package.metadata.deb]
+maintainer = "Ztorage contributors <noreply@github.com>"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/ztorage", "usr/bin/", "755"],
+    ["packaging/linux/ztorage.desktop", "usr/share/applications/", "644"],
+    ["assets/icon.png", "usr/share/icons/hicolor/256x256/apps/ztorage.png", "644"],
+    ["../../README.md", "usr/share/doc/ztorage/", "644"],
+    ["../../LICENSE", "usr/share/doc/ztorage/", "644"],
+]

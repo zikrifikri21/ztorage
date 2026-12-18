@@ -19,8 +19,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - name: Version
-        run: echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
-      - run: ./packaging/macos/build-dmg.sh "$VERSION"
+        run: echo "VERSION=$(grep -m1 '^version' apps/desktop/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+      - run: ./apps/desktop/packaging/macos/build-dmg.sh "$VERSION"
       - uses: actions/upload-artifact@v4
         with: { name: macos, path: dist/*.dmg, if-no-files-found: error }
 
@@ -33,8 +33,8 @@ jobs:
       - name: Build and zip
         shell: pwsh
         run: |
-          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          cargo build --release
+          $v = (Select-String -Path apps/desktop/Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          cargo build --release -p ztorage
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/ztorage.exe dist/Ztorage.exe
           Copy-Item LICENSE, README.md dist/
@@ -51,7 +51,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: cargo install cargo-deb --locked
-      - run: cargo deb
+      - run: cargo deb -p ztorage
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: target/debian/*.deb, if-no-files-found: error }
 

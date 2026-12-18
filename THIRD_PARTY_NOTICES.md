@@ -10,7 +10,7 @@ Ztorage is MIT licensed (see `LICENSE`). It bundles or depends on the following.
 | [keyring](https://crates.io/crates/keyring) | Storing credentials in the OS keychain | MIT OR Apache-2.0 |
 | [rfd](https://crates.io/crates/rfd) | Native file and folder pickers | MIT |
 | [chrono](https://crates.io/crates/chrono), [open](https://crates.io/crates/open), [image](https://crates.io/crates/image), [dirs](https://crates.io/crates/dirs) | Dates, opening files, image decoding, data folder | MIT OR Apache-2.0 |
-| [Hugeicons](https://hugeicons.com/) free icons (`assets/icons`, exported from `@hugeicons/core-free-icons`) | Interface icons | MIT |
-| [Plus Jakarta Sans](https://fonts.google.com/specimen/Plus+Jakarta+Sans) (`assets/fonts`, Latin subset, static instances at weights 400 and 600) | Typeface | SIL OFL 1.1 (`assets/fonts/OFL.txt`) |
+| [Hugeicons](https://hugeicons.com/) free icons (`apps/desktop/assets/icons`, exported from `@hugeicons/core-free-icons`) | Interface icons | MIT |
+| [Plus Jakarta Sans](https://fonts.google.com/specimen/Plus+Jakarta+Sans) (`apps/desktop/assets/fonts`, Latin subset, static instances at weights 400 and 600) | Typeface | SIL OFL 1.1 (`apps/desktop/assets/fonts/OFL.txt`) |
 
 Rust crate dependencies are listed in `Cargo.lock`; run `cargo license` for the full list.

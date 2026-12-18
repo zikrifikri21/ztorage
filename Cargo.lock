@@ -6192,6 +6192,18 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "winresource",
+ "ztorage-core",
+]
+
+[[package]]
+name = "ztorage-core"
+version = "0.2.1"
+dependencies = [
+ "chrono",
+ "futures",
+ "opendal",
+ "serde",
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,15 @@
+[package]
+name = "ztorage-core"
+version = "0.2.1"
+description = "Storage engine behind Ztorage: listing, search, transfers and file operations over Apache OpenDAL."
+authors = ["Ztorage contributors"]
+license = "MIT"
+repository = "https://github.com/zikrifikri21/ztorage"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+opendal = { version = "0.60.0", features = ["services-s3", "services-gdrive", "services-fs", "services-dropbox"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "time"] }
+futures = { version = "0.3.34", default-features = false, features = ["std"] }
+chrono = "0.4.46"
