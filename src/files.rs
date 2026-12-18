@@ -88,17 +88,17 @@ fn menu_item(ui: &mut Ui, p: &crate::theme::Palette, ico: &str, label: &str, sho
 impl App {
     pub fn rebuild_view(&mut self) {
         self.view_dirty = false;
-        let q = self.f_name.to_lowercase();
-        let types = tokens(&self.f_type);
+        let q = self.f.name.to_lowercase();
+        let types = tokens(&self.f.kind);
         let group = |w: &str| types.iter().any(|t| t == w || *t == format!("{w}s"));
-        let (from, to) = (self.f_from.map(day_start), self.f_to.or(self.f_from).map(|d| day_start(d) + 86_400 - 1));
-        let (smin, smax) = match self.f_size {
+        let (from, to) = (self.f.from.map(day_start), self.f.to.or(self.f.from).map(|d| day_start(d) + 86_400 - 1));
+        let (smin, smax) = match self.f.size {
             SizeFilter::Any => (0, u64::MAX),
             SizeFilter::Small => (0, 1 << 20),
             SizeFilter::Medium => (1 << 20, 100 << 20),
             SizeFilter::Large => (100 << 20, u64::MAX),
         };
-        let by_meta = from.is_some() || self.f_size != SizeFilter::Any; // folders carry no size/date, so these filters hide them
+        let by_meta = from.is_some() || self.f.size != SizeFilter::Any; // folders carry no size/date, so these filters hide them
         let mut v: Vec<usize> = self
             .entries
             .iter()
@@ -142,10 +142,6 @@ impl App {
         self.view = v;
     }
 
-    fn filters_active(&self) -> bool {
-        !self.f_name.is_empty() || !self.f_type.is_empty() || self.f_from.is_some() || self.f_size != SizeFilter::Any
-    }
-
     pub fn files_view(&mut self, ui: &mut Ui) {
         let p = self.palette;
         let mut acts: Vec<Act> = vec![];
@@ -187,12 +183,7 @@ impl App {
                 Act::ClearSel => self.sel.clear(),
                 Act::Deep => self.deep_search(),
                 Act::ClearFilters => {
-                    self.f_name.clear();
-                    self.f_type.clear();
-                    self.f_size = SizeFilter::Any;
-                    self.f_from = None;
-                    self.f_to = None;
-                    self.cal_pending = false;
+                    self.f.reset();
                     self.view_dirty = true;
                 }
                 Act::Sort(k) => {
@@ -271,9 +262,9 @@ impl App {
         let p = self.palette;
         ui.horizontal_wrapped(|ui| {
             // Type, with suggestions made of the extensions actually present in this folder
-            let before = self.f_type.clone();
-            let te = ui::field(ui, &p, "Type", &mut self.f_type, "e.g. php, sh, pdf", 176.0, false);
-            if self.f_type != before {
+            let before = self.f.kind.clone();
+            let te = ui::field(ui, &p, "Type", &mut self.f.kind, "e.g. php, sh, pdf", 176.0, false);
+            if self.f.kind != before {
                 self.view_dirty = true;
             }
             if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -288,13 +279,13 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.label(RichText::new("Size").size(12.0).color(p.muted_fg));
-                let label = match self.f_size {
+                let label = match self.f.size {
                     SizeFilter::Any => "Any",
                     SizeFilter::Small => "Under 1 MB",
                     SizeFilter::Medium => "1–100 MB",
                     SizeFilter::Large => "Over 100 MB",
                 };
-                let before = self.f_size;
+                let before = self.f.size;
                 egui::ComboBox::from_id_salt("size").selected_text(label).width(120.0).show_ui(ui, |ui| {
                     for (v, t) in [
                         (SizeFilter::Any, "Any"),
@@ -302,10 +293,10 @@ impl App {
                         (SizeFilter::Medium, "1–100 MB"),
                         (SizeFilter::Large, "Over 100 MB"),
                     ] {
-                        ui.selectable_value(&mut self.f_size, v, t);
+                        ui.selectable_value(&mut self.f.size, v, t);
                     }
                 });
-                if self.f_size != before {
+                if self.f.size != before {
                     self.view_dirty = true;
                 }
             });
@@ -344,7 +335,7 @@ impl App {
         if !open || self.exts.is_empty() {
             return;
         }
-        let last = self.f_type.rsplit(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or("").trim_start_matches('.').to_lowercase();
+        let last = self.f.kind.rsplit(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or("").trim_start_matches('.').to_lowercase();
         let mut list: Vec<(&String, &usize)> = self.exts.iter().filter(|(x, _)| x.starts_with(&last) && **x != last).collect();
         list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         if list.is_empty() {
@@ -371,9 +362,9 @@ impl App {
             });
         ctx.data_mut(|d| d.insert_temp(id.with("inside"), inside.response.contains_pointer()));
         if let Some(x) = pick {
-            let cut = self.f_type.rfind(|c: char| c == ',' || c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
-            self.f_type.truncate(cut);
-            self.f_type.push_str(&x);
+            let cut = self.f.kind.rfind(|c: char| c == ',' || c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
+            self.f.kind.truncate(cut);
+            self.f.kind.push_str(&x);
             self.view_dirty = true;
             ctx.data_mut(|d| d.insert_temp(id, false));
         }
@@ -381,13 +372,13 @@ impl App {
 
     fn date_filter(&mut self, ui: &mut Ui) {
         let p = self.palette;
-        let label = match (self.f_from, self.f_to) {
+        let label = match (self.f.from, self.f.to) {
             (None, _) => "Any date".to_string(),
             (Some(a), None) => a.format("%b %-d").to_string(),
             (Some(a), Some(b)) if a == b => a.format("%b %-d, %Y").to_string(),
             (Some(a), Some(b)) => format!("{} – {}", a.format("%b %-d"), b.format("%b %-d, %Y")),
         };
-        let color = if self.f_from.is_none() { p.muted_fg } else { p.foreground };
+        let color = if self.f.from.is_none() { p.muted_fg } else { p.foreground };
         let galley = ui.painter().layout_no_wrap(label, FontId::proportional(14.0), color);
         let (rect, r) = ui.allocate_exact_size(vec2((galley.size().x + 52.0).max(116.0), 36.0), Sense::click());
         ui.painter().rect(rect, 8.0, p.card, Stroke::new(1.0, if r.hovered() { p.primary } else { p.control }), StrokeKind::Inside);
@@ -401,16 +392,16 @@ impl App {
             ui.horizontal(|ui| {
                 for (t, days) in [("Today", 0), ("Last 7 days", 6), ("Last 30 days", 29)] {
                     if ui::button(ui, &p, Kind::Ghost, None, t).clicked() {
-                        self.f_from = Some(today - chrono::Duration::days(days));
-                        self.f_to = Some(today);
-                        self.cal_pending = false;
-                        self.cal_month = today.with_day(1).unwrap();
+                        self.f.from = Some(today - chrono::Duration::days(days));
+                        self.f.to = Some(today);
+                        self.f.cal_pending = false;
+                        self.f.cal_month = today.with_day(1).unwrap();
                         self.view_dirty = true;
                     }
                 }
             });
             ui.horizontal_top(|ui| {
-                let m1 = self.cal_month;
+                let m1 = self.f.cal_month;
                 let m2 = if m1.month() == 12 {
                     NaiveDate::from_ymd_opt(m1.year() + 1, 1, 1)
                 } else {
@@ -434,7 +425,7 @@ impl App {
             };
             if prev {
                 if ui::icon_button(ui, &p, Kind::Ghost, "chevron-left", "Previous month").clicked() {
-                    self.cal_month = step(self.cal_month, -1);
+                    self.f.cal_month = step(self.f.cal_month, -1);
                 }
             } else {
                 ui.add_space(42.0);
@@ -446,7 +437,7 @@ impl App {
             if next {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui::icon_button(ui, &p, Kind::Ghost, "chevron-right", "Next month").clicked() {
-                        self.cal_month = step(self.cal_month, 1);
+                        self.f.cal_month = step(self.f.cal_month, 1);
                     }
                 });
             }
@@ -461,7 +452,7 @@ impl App {
         });
         let lead = first.weekday().num_days_from_sunday() as i64;
         let today = Local::now().date_naive();
-        let (a, b) = (self.f_from, self.f_to.or(self.f_from));
+        let (a, b) = (self.f.from, self.f.to.or(self.f.from));
         for week in 0..6 {
             ui.horizontal(|ui| {
                 for dow in 0..7 {
@@ -488,13 +479,13 @@ impl App {
                     }
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, day.day().to_string(), FontId::proportional(13.0), fg);
                     if resp.clicked() {
-                        if self.cal_pending {
-                            let s = self.f_from.unwrap_or(day);
-                            (self.f_from, self.f_to) = (Some(s.min(day)), Some(s.max(day)));
-                            self.cal_pending = false;
+                        if self.f.cal_pending {
+                            let s = self.f.from.unwrap_or(day);
+                            (self.f.from, self.f.to) = (Some(s.min(day)), Some(s.max(day)));
+                            self.f.cal_pending = false;
                         } else {
-                            (self.f_from, self.f_to) = (Some(day), None);
-                            self.cal_pending = true;
+                            (self.f.from, self.f.to) = (Some(day), None);
+                            self.f.cal_pending = true;
                         }
                         self.view_dirty = true;
                     }
@@ -506,7 +497,7 @@ impl App {
     fn status_line(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let p = self.palette;
         let shown = self.view.len();
-        let hit = if self.filters_active() { format!(" · {shown} match") } else { String::new() };
+        let hit = if self.f.active() { format!(" · {shown} match") } else { String::new() };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.set_min_height(24.0);

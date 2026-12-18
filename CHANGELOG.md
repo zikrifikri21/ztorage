@@ -5,6 +5,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Google Drive: save your OAuth client once, then add any number of Google accounts with a browser sign-in (no more pasting refresh tokens).
+
+### Changed
+- Filter state is grouped in one `Filters` struct (internal refactor, no behaviour change).
+
 ## [0.1.0]
 
 ### Changed

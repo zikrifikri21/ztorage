@@ -51,11 +51,16 @@ Click **Connect storage**, choose a provider, and fill in the fields. Ztorage ch
 | AWS S3 | Bucket, region, access key ID, secret access key |
 | DigitalOcean Spaces | Space name, region (for example `sgp1`), access key ID, secret access key |
 | S3-compatible | Bucket, endpoint URL, region, access key ID, secret access key |
-| Google Drive | OAuth client ID, client secret and a refresh token |
+| Google Drive | Your own OAuth client ID and secret (entered once), then sign in with each Google account in the browser |
 | Dropbox | App key (client ID), app secret and a refresh token |
 | Local folder | A folder path |
 
-> Google Drive and Dropbox need you to bring your own OAuth credentials for now. A "Sign in with…" flow is on the roadmap.
+**Google Drive.** Create an OAuth client of type **Desktop app** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) and enable the Google Drive API. Enter its client ID and secret in Ztorage once (they are kept in your OS keychain). After that, **Connect storage → Google Drive → Sign in with Google** adds any number of accounts through your browser, each with its own saved token.
+Ztorage needs the full Drive scope to see files it did not create, and Google treats that scope as restricted: until your OAuth client is verified (or while it is in "Testing" with your accounts listed as test users) Google shows an "unverified app" warning. That is expected for personal use.
+
+**Using more than your own account.** While your OAuth client is in "Testing" status, Google only lets accounts listed under *Google Auth Platform → Audience → Test users* sign in; any other account sees "Error 403: access_denied". Testing status also makes Google expire refresh tokens after **7 days**, so a connection stops working and needs a new sign-in every week. To avoid both, click **Publish app** (status "In production"): anyone can then sign in (up to 100 users while unverified, after clicking *Advanced → Go to … (unsafe)* on Google's warning screen) and tokens no longer expire after a week.
+
+> Dropbox still needs you to paste an app key, secret and refresh token. Sign-in for Dropbox is on the roadmap.
 
 ## Keyboard shortcuts
 
@@ -102,7 +107,7 @@ Connection details are saved in `connections.json` in your user data folder, and
 
 ## Roadmap
 
-- Sign in with Google and Dropbox (OAuth) instead of pasting tokens
+- Sign in with Dropbox (OAuth) instead of pasting tokens
 - A "Move to…" dialog, in addition to drag and drop
 - In-app video, audio and PDF preview
 - Windows installer and notarized macOS builds

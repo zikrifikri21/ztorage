@@ -135,7 +135,9 @@ impl App {
                 let missing =
                     p.fields.iter().any(|f| self.form.values.get(f.key).map(|v| v.trim().is_empty()).unwrap_or(f.value.is_empty()));
                 self.dialog = Some(Dialog::Connect);
-                if !name_ok || missing {
+                if p.id == "gdrive" {
+                    self.connect(); // the name defaults to the account's email, and connect() checks the credentials itself
+                } else if !name_ok || missing {
                     self.form.error = "Fill in every field.".into();
                 } else {
                     self.connect();
@@ -344,10 +346,21 @@ fn connect_form(ui: &mut Ui, p: &crate::theme::Palette, form: &mut ConnectForm, 
     if form.kind != before {
         form.values.clear();
     }
-    ui::field(ui, p, "Name", &mut form.name, "", ui.available_width(), false);
-    for f in &presets[form.kind].fields {
-        let v = form.values.entry(f.key.to_string()).or_insert_with(|| f.value.to_string());
-        ui::field(ui, p, f.label, v, f.hint, ui.available_width(), f.secret);
+    let google = presets[form.kind].id == "gdrive";
+    ui::field(ui, p, "Name", &mut form.name, if google { "Defaults to the account's email" } else { "" }, ui.available_width(), false);
+    if google && form.has_google {
+        ui.label(ui::muted(p, "Using your saved Google credentials. You pick the account in your browser."));
+        if ui::button(ui, p, Kind::Ghost, None, "Use different credentials").clicked() {
+            form.has_google = false;
+        }
+    } else {
+        if google {
+            ui.label(ui::muted(p, "Saved once, then reused for every Google account. Create an OAuth client of type “Desktop app” in Google Cloud Console and enable the Drive API."));
+        }
+        for f in &presets[form.kind].fields {
+            let v = form.values.entry(f.key.to_string()).or_insert_with(|| f.value.to_string());
+            ui::field(ui, p, f.label, v, f.hint, ui.available_width(), f.secret);
+        }
     }
     if !form.error.is_empty() {
         ui.label(RichText::new(&form.error).color(p.destructive).size(13.0));
@@ -356,7 +369,12 @@ fn connect_form(ui: &mut Ui, p: &crate::theme::Palette, form: &mut ConnectForm, 
     ui.add_space(6.0);
     ui::right_row(ui, |ui| {
         ui.add_enabled_ui(!form.busy, |ui| {
-            let label = if form.busy { "Connecting…" } else { "Connect" };
+            let label = match (form.busy, google) {
+                (true, true) => "Waiting for browser…",
+                (true, false) => "Connecting…",
+                (false, true) => "Sign in with Google",
+                (false, false) => "Connect",
+            };
             if ui::button(ui, p, Kind::Primary, None, label).clicked() {
                 out = Outcome::Submit;
             }

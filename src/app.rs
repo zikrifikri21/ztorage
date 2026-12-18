@@ -95,6 +95,8 @@ const OAUTH: [Field; 3] = [
     f("refresh_token", "Refresh token", true, "", ""),
 ];
 
+const GOOGLE: [Field; 2] = [f("client_id", "Client ID", false, "", ""), f("client_secret", "Client secret", true, "", "")];
+
 pub struct Preset {
     pub id: &'static str,
     pub label: &'static str,
@@ -129,7 +131,7 @@ pub fn presets() -> Vec<Preset> {
                 f("region", "Region", false, "auto", ""),
             ]),
         },
-        Preset { id: "gdrive", label: "Google Drive", scheme: "gdrive", fields: OAUTH.into() },
+        Preset { id: "gdrive", label: "Google Drive", scheme: "gdrive", fields: GOOGLE.into() },
         Preset { id: "dropbox", label: "Dropbox", scheme: "dropbox", fields: OAUTH.into() },
         Preset {
             id: "fs",
@@ -246,6 +248,8 @@ pub struct ConnectForm {
     pub values: HashMap<String, String>,
     pub error: String,
     pub busy: bool,
+    /// Google app credentials are already saved, so only the browser sign-in is needed.
+    pub has_google: bool,
 }
 
 pub enum DragKind {
@@ -254,6 +258,42 @@ pub enum DragKind {
 }
 pub struct Drag {
     pub kind: DragKind,
+}
+
+/// The filter row: name, extensions, size, date range, plus the date picker's own state.
+pub struct Filters {
+    pub name: String,
+    pub kind: String,
+    pub size: SizeFilter,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    pub cal_month: NaiveDate,
+    pub cal_pending: bool,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: String::new(),
+            size: SizeFilter::Any,
+            from: None,
+            to: None,
+            cal_month: chrono::Local::now().date_naive().with_day(1).unwrap(),
+            cal_pending: false,
+        }
+    }
+}
+
+impl Filters {
+    /// Clear every filter; the calendar keeps showing the month the user was on.
+    pub fn reset(&mut self) {
+        *self = Self { cal_month: self.cal_month, ..Self::default() };
+    }
+
+    pub fn active(&self) -> bool {
+        !self.name.is_empty() || !self.kind.is_empty() || self.from.is_some() || self.size != SizeFilter::Any
+    }
 }
 
 pub struct App {
@@ -279,13 +319,7 @@ pub struct App {
     pub scanned: u64,
     pub run: u64,
     pub exts: HashMap<String, usize>,
-    pub f_name: String,
-    pub f_type: String,
-    pub f_size: SizeFilter,
-    pub f_from: Option<NaiveDate>,
-    pub f_to: Option<NaiveDate>,
-    pub cal_month: NaiveDate,
-    pub cal_pending: bool,
+    pub f: Filters,
     pub note: String,
     pub error: Option<(String, String)>,
     pub toasts: Vec<Toast>,
@@ -333,13 +367,7 @@ impl App {
             scanned: 0,
             run: 0,
             exts: HashMap::new(),
-            f_name: String::new(),
-            f_type: String::new(),
-            f_size: SizeFilter::Any,
-            f_from: None,
-            f_to: None,
-            cal_month: chrono::Local::now().date_naive().with_day(1).unwrap(),
-            cal_pending: false,
+            f: Filters::default(),
             note: String::new(),
             error: None,
             toasts: vec![],
@@ -437,12 +465,7 @@ impl App {
         self.searching = false;
         self.scanned = 0;
         self.loading = true;
-        self.f_name.clear(); // a fresh folder starts with fresh filters, like the old interface
-        self.f_type.clear();
-        self.f_size = SizeFilter::Any;
-        self.f_from = None;
-        self.f_to = None;
-        self.cal_pending = false;
+        self.f.reset(); // a fresh folder starts with fresh filters, like the old interface
         let op = match self.op_pub(id) {
             Ok((op, _)) => op,
             Err(e) => {
@@ -477,10 +500,11 @@ impl App {
     pub fn deep_search(&mut self) {
         let Some(c) = &self.cur else { return };
         let (id, path) = (c.id.clone(), c.path.clone());
-        let name = self.f_name.trim().to_lowercase();
+        let name = self.f.name.trim().to_lowercase();
         let mut wanted: Vec<String> = vec![];
         for t in self
-            .f_type
+            .f
+            .kind
             .to_lowercase()
             .split(|c: char| c == ',' || c.is_whitespace())
             .map(|t| t.trim_start_matches('.'))
@@ -699,6 +723,27 @@ impl App {
 
     pub fn connect(&mut self) {
         let p = &self.presets[self.form.kind];
+        if p.id == "gdrive" {
+            let app = if self.form.has_google {
+                crate::google::load_app()
+            } else {
+                let v = |k: &str| self.form.values.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
+                Some(crate::google::GoogleApp { client_id: v("client_id"), client_secret: v("client_secret") })
+                    .filter(|a| !a.client_id.is_empty() && !a.client_secret.is_empty())
+            };
+            let Some(app) = app else {
+                self.form.error = "Enter the client ID and client secret of your Google OAuth client.".into();
+                return;
+            };
+            let name = self.form.name.trim().to_string();
+            self.form.busy = true;
+            self.form.error.clear();
+            let sink = self.sink();
+            self.rt.spawn(async move {
+                sink.send(Msg::Connected(crate::google::connect(name, app).await));
+            });
+            return;
+        }
         let mut opts: HashMap<String, String> = p
             .fields
             .iter()
@@ -1057,7 +1102,7 @@ impl App {
     }
 
     pub fn open_connect(&mut self) {
-        self.form = ConnectForm::default();
+        self.form = ConnectForm { has_google: crate::google::load_app().is_some(), ..Default::default() };
         self.dialog = Some(Dialog::Connect);
     }
 
@@ -1155,7 +1200,7 @@ impl App {
                     ui.add(icon("search", 16.0, p.muted_fg));
                     let w = ui.available_width() - 56.0;
                     let te = ui.add(
-                        egui::TextEdit::singleline(&mut self.f_name)
+                        egui::TextEdit::singleline(&mut self.f.name)
                             .frame(egui::Frame::NONE)
                             .hint_text(RichText::new("Filter this folder").color(p.muted_fg))
                             .desired_width(w)
