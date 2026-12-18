@@ -32,7 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import app.ztorage.mobile.R
+import app.ztorage.mobile.data.FileItem
 import app.ztorage.mobile.data.FolderDetail
+import app.ztorage.mobile.ui.components.FileTile
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import app.ztorage.mobile.ui.components.FolderGlyph
 import app.ztorage.mobile.ui.components.ZIcon
 import app.ztorage.mobile.ui.components.formatSize
@@ -64,21 +68,26 @@ fun DetailSheet(d: FolderDetail, backdrop: Backdrop, onClose: () -> Unit, modifi
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 24.dp, vertical = 20.dp),
     ) {
+        // A name with an extension and nothing inside is a file (FolderDetail has no isDir; an empty "v1.2" folder is the known miss).
+        val isFile = d.folderCount == 0 && d.fileCount == 0 && '.' in d.name.trim('.')
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Detail Folders", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            Text(if (isFile) "Details" else "Folder details", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             Box(Modifier.size(32.dp).springClick(onClose).clip(CircleShape), contentAlignment = Alignment.Center) {
                 ZIcon(R.drawable.ic_close, size = 18.dp)
             }
         }
-        FolderGlyph(Modifier.padding(top = 18.dp).size(width = 64.dp, height = 54.dp))
+        if (isFile) FileTile(FileItem(d.name, d.path, false, d.size, d.modified, d.name.substringAfterLast('.').lowercase()), Modifier.padding(top = 18.dp), size = 56.dp)
+        else FolderGlyph(Modifier.padding(top = 18.dp).size(width = 64.dp, height = 54.dp))
         Text(d.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 14.dp))
         Text(formatSize(d.size, 2), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp))
-        Text("${d.folderCount} Folders • ${d.fileCount} Files", style = MaterialTheme.typography.bodyMedium, color = muted)
-        Text(
-            "Last Updated on " + SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date(d.modified)),
+        if (!isFile) Text("${d.folderCount} ${if (d.folderCount == 1) "Folder" else "Folders"} • ${d.fileCount} ${if (d.fileCount == 1) "File" else "Files"}", style = MaterialTheme.typography.bodyMedium, color = muted)
+        Text(d.path, style = MaterialTheme.typography.bodySmall, color = muted, modifier = Modifier.padding(top = 2.dp))
+        if (d.modified > 0) Text(
+            "Last updated " + SimpleDateFormat("d MMMM yyyy, HH:mm", Locale.getDefault()).format(Date(d.modified)),
             style = MaterialTheme.typography.bodySmall,
             color = muted,
-            modifier = Modifier.padding(top = 18.dp, bottom = 90.dp),
+            modifier = Modifier.padding(top = 12.dp),
         )
+        Spacer(Modifier.height(48.dp))
     }
 }

@@ -15,7 +15,19 @@ class FakeStorageRepository : StorageRepository {
     override val version: StateFlow<Int> = _version
     override val error: StateFlow<String?> = MutableStateFlow(null)
     override fun clearError() {}
-    override suspend fun upload(localPaths: List<String>, destDir: String) {}
+    override val source = Source(LOCAL_ID, "Sample", true)
+    override fun invalidate() { _version.value++ }
+    private val unsupported = OpResult(failed = listOf("Not available in the sample repository"))
+    override suspend fun upload(localPaths: List<String>, destDir: String) = unsupported
+    override suspend fun download(paths: List<String>, localDir: String) = unsupported
+    override suspend fun search(path: String, query: String, extensions: List<String>) =
+        tree.values.flatten().filter { it.name.contains(query, true) }
+    override suspend fun createFile(parent: String, name: String) = unsupported
+    override suspend fun delete(paths: List<String>) = unsupported
+    override suspend fun rename(path: String, newName: String) = unsupported
+    override suspend fun copy(paths: List<String>, destDir: String) = unsupported
+    override suspend fun move(paths: List<String>, destDir: String) = unsupported
+    override suspend fun materialize(path: String): java.io.File? = null
     override fun file(path: String) = java.io.File(path)
 
     private fun dir(parent: String, name: String, files: Int, size: Long, ageDays: Int) =
@@ -65,9 +77,9 @@ class FakeStorageRepository : StorageRepository {
         slices = listOf(
             UsageSlice(Category.Documents, 22 * GB),
             UsageSlice(Category.Videos, 31 * GB),
-            UsageSlice(Category.Messages, 14 * GB),
             UsageSlice(Category.Photos, 60 * GB),
             UsageSlice(Category.Musics, 38 * GB),
+            UsageSlice(Category.Archives, 14 * GB),
             UsageSlice(Category.Other, 33 * GB),
         ),
     )

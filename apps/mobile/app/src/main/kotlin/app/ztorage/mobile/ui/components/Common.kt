@@ -2,7 +2,20 @@ package app.ztorage.mobile.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -67,5 +80,24 @@ fun timeAgo(millis: Long, now: Long = System.currentTimeMillis()): String {
         m < 60 -> "$m min ago"
         m < 60 * 24 -> "${m / 60} h ago"
         else -> "${m / 1440} d ago"
+    }
+}
+
+/** iOS-style segmented control: the selection pill springs between options. */
+@Composable
+fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val idx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    BoxWithConstraints(modifier.fillMaxWidth().clip(CircleShape).background(ink.copy(alpha = 0.08f)).padding(3.dp)) {
+        val w = maxWidth / options.size
+        val x by animateDpAsState(w * idx, spring(dampingRatio = 0.7f, stiffness = 420f), label = "seg")
+        Box(Modifier.offset(x).width(w).height(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface))
+        Row {
+            options.forEach { (v, label) ->
+                Box(Modifier.width(w).height(36.dp).springClick({ onSelect(v) }, pressedScale = 0.96f), contentAlignment = Alignment.Center) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = if (v == selected) ink else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 }

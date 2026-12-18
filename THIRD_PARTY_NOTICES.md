@@ -14,3 +14,5 @@ Ztorage is MIT licensed (see `LICENSE`). It bundles or depends on the following.
 | [Plus Jakarta Sans](https://fonts.google.com/specimen/Plus+Jakarta+Sans) (`apps/desktop/assets/fonts`, Latin subset, static instances at weights 400 and 600) | Typeface | SIL OFL 1.1 (`apps/desktop/assets/fonts/OFL.txt`) |
 
 Rust crate dependencies are listed in `Cargo.lock`; run `cargo license` for the full list.
+
+- [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (`io.github.kyant0:backdrop`, plus the catalog sample's LiquidBottomTabs/Toggle/Slider/Button, DampedDragAnimation and InteractiveHighlight ported into `apps/mobile/.../ui/components/liquid`) — Android liquid-glass effects and controls, Apache-2.0.
