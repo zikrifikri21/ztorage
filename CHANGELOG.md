@@ -5,8 +5,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
 ### Added
 - Google Drive: save your OAuth client once, then add any number of Google accounts with a browser sign-in (no more pasting refresh tokens).
+
+### Fixed
+- Ctrl+V now pastes from the system clipboard (it only pasted text copied inside the app before).
 
 ### Changed
 - Filter state is grouped in one `Filters` struct (internal refactor, no behaviour change).
