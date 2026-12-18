@@ -5,6 +5,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 ### Added
 - Split view: up to 4 panels (one row, 2 x 2 grid, or responsive wrap), each with its own storage, folder, scroll and clickable path. Drag files from one panel to another to copy them between storages.
 - Drag a storage card from Overview (or the sidebar) onto a layout palette to split, or right-click it and choose "Open in split panel".
