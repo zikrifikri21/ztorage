@@ -177,7 +177,7 @@ pub enum Msg {
     Hits { run: u64, scanned: u64, batch: Vec<Entry> },
     Connected(Result<(Conn, Operator), String>),
     Progress { toast: u64, p: Progress },
-    Transferred { toast: u64, upload: bool, dest: String, res: Result<Summary, String> },
+    Transferred { toast: u64, upload: bool, conn: String, dest: String, res: Result<Summary, String> },
     Created { name: String, res: Result<(), String> },
     Renamed { from: String, to: String, name: String, res: Result<(), String> },
     Deleted { toast: u64, gone: Vec<String>, res: Result<(), String> },
@@ -296,15 +296,8 @@ impl Filters {
     }
 }
 
-pub struct App {
-    pub rt: tokio::runtime::Runtime,
-    pub tx: Sender<Msg>,
-    pub rx: Receiver<Msg>,
-    pub ctx: egui::Context,
-    pub dark: bool,
-    pub sidebar_open: bool,
-    pub conns: Vec<Conn>,
-    pub ops: HashMap<String, (Operator, String)>,
+/// Everything one browsing panel owns. The app keeps the active one in `App::p`; the others wait in `App::panes`.
+pub struct Pane {
     pub cur: Option<Cur>,
     pub entries: Vec<Entry>,
     pub view: Vec<usize>,
@@ -322,6 +315,92 @@ pub struct App {
     pub f: Filters,
     pub note: String,
     pub error: Option<(String, String)>,
+    pub scroll_set: Option<f32>,
+    /// Bumped to stop this panel's running list/search without touching the other panels.
+    pub gen_: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self {
+            cur: None,
+            entries: vec![],
+            view: vec![],
+            view_dirty: false,
+            sel: HashSet::new(),
+            anchor: None,
+            sort_key: SortKey::Name,
+            sort_asc: true,
+            loading: false,
+            in_search: false,
+            searching: false,
+            scanned: 0,
+            run: 0,
+            exts: HashMap::new(),
+            f: Filters::default(),
+            note: String::new(),
+            error: None,
+            scroll_set: None,
+            gen_: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Browse,
+    Settings,
+}
+
+/// User-tunable look, saved to settings.json.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub cards: bool,
+    pub card_w: f32,
+    pub lift: f32,
+    pub folder: [u8; 3],
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { cards: false, card_w: 180.0, lift: 22.0, folder: [0x2d, 0x8a, 0xe6] }
+    }
+}
+
+pub const MIN_PANE_W: f32 = 380.0;
+pub const MIN_PANE_H: f32 = 300.0;
+pub const MAX_PANES: usize = 4;
+
+static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Run ids are unique across panels, so a background message always finds its own panel.
+pub fn next_run() -> u64 {
+    RUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+pub struct App {
+    pub rt: tokio::runtime::Runtime,
+    pub tx: Sender<Msg>,
+    pub rx: Receiver<Msg>,
+    pub ctx: egui::Context,
+    pub dark: bool,
+    pub sidebar_open: bool,
+    pub conns: Vec<Conn>,
+    pub ops: HashMap<String, (Operator, String)>,
+    pub p: Pane,
+    pub panes: Vec<Pane>,
+    pub active: usize,
+    /// Index of the panel currently being drawn or updated (see `visit`).
+    pub cur_i: usize,
+    /// Panel whose close button was pressed this frame.
+    pub close_req: Option<usize>,
+    pub pane_rects: Vec<egui::Rect>,
+    /// Columns the split layout asks for (4 panels with 2 columns is a 2×2 grid).
+    pub max_cols: usize,
+    /// A storage card being dragged out of Overview / the sidebar, and the open right-click menu on a card.
+    pub card_drag: Option<String>,
+    pub card_menu: Option<(String, egui::Pos2)>,
+    pub page: Page,
+    pub settings: Settings,
     pub toasts: Vec<Toast>,
     pub next_toast: u64,
     pub cancelled: HashSet<u64>,
@@ -332,9 +411,7 @@ pub struct App {
     pub drag: Option<Drag>,
     pub drop_target: Option<String>,
     pub crumb_rects: Vec<(String, egui::Rect)>,
-    pub row_rects: Vec<(String, bool, egui::Rect)>,
     pub focus_filter: bool,
-    pub scroll_set: Option<f32>,
     pub palette: Palette,
 }
 
@@ -353,23 +430,17 @@ impl App {
             sidebar_open: true,
             conns: core::load().unwrap_or_default(),
             ops: HashMap::new(),
-            cur: None,
-            entries: vec![],
-            view: vec![],
-            view_dirty: false,
-            sel: HashSet::new(),
-            anchor: None,
-            sort_key: SortKey::Name,
-            sort_asc: true,
-            loading: false,
-            in_search: false,
-            searching: false,
-            scanned: 0,
-            run: 0,
-            exts: HashMap::new(),
-            f: Filters::default(),
-            note: String::new(),
-            error: None,
+            p: Pane::default(),
+            panes: vec![Pane::default()],
+            active: 0,
+            cur_i: 0,
+            close_req: None,
+            pane_rects: vec![],
+            max_cols: 2,
+            card_drag: None,
+            card_menu: None,
+            page: Page::Browse,
+            settings: core::load_settings(),
             toasts: vec![],
             next_toast: 1,
             cancelled: HashSet::new(),
@@ -380,9 +451,7 @@ impl App {
             drag: None,
             drop_target: None,
             crumb_rects: vec![],
-            row_rects: vec![],
             focus_filter: false,
-            scroll_set: None,
             palette: theme::palette(dark),
         };
         theme::apply(&app.ctx, &app.palette);
@@ -437,48 +506,127 @@ impl App {
         Ok(x)
     }
 
+    // ---- panels ----------------------------------------------------------------------------------------------------
+    /// Swap panel `i` with the working slot. Calling it twice with the same `i` puts everything back.
+    fn enter(&mut self, i: usize) {
+        std::mem::swap(&mut self.p, &mut self.panes[i]);
+    }
+
+    /// Run `f` as if panel `i` were the active one.
+    pub fn visit(&mut self, i: usize, f: impl FnOnce(&mut App)) {
+        let prev = std::mem::replace(&mut self.cur_i, i);
+        if i == self.active {
+            f(self);
+        } else {
+            self.enter(i);
+            f(self);
+            self.enter(i);
+        }
+        self.cur_i = prev;
+    }
+
+    pub fn set_active(&mut self, j: usize) {
+        if j == self.active || j >= self.panes.len() {
+            return;
+        }
+        self.enter(self.active); // park the working panel, leaving a blank in the slot
+        self.enter(j);
+        self.active = j;
+    }
+
+    /// Remove panel `i` (never the last one). The neighbour before it becomes active if it was the active one.
+    pub fn close_pane(&mut self, i: usize) {
+        if self.panes.len() < 2 || i >= self.panes.len() {
+            return;
+        }
+        if i == self.active {
+            self.set_active(if i > 0 { i - 1 } else { 1 });
+        }
+        self.panes.remove(i).gen_.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.active > i {
+            self.active -= 1;
+        }
+    }
+
+    pub fn close_button(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        if ui::icon_button(ui, &p, Kind::Ghost, "x", "Close panel").clicked() {
+            self.close_req = Some(self.cur_i);
+        }
+    }
+
+    pub fn set_panes(&mut self, n: usize) {
+        let n = n.clamp(1, MAX_PANES);
+        if self.active >= n {
+            self.set_active(0);
+        }
+        for q in self.panes.iter().skip(n) {
+            q.gen_.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.panes.truncate(n);
+        while self.panes.len() < n {
+            self.panes.push(Pane::default());
+        }
+    }
+
+    /// Reload every panel that is showing folder `dir` of connection `conn`.
+    pub fn refresh_matching(&mut self, conn: &str, dir: &str) {
+        for i in 0..self.panes.len() {
+            self.visit(i, |a| {
+                if a.p.cur.as_ref().is_some_and(|c| c.id == conn && same(dir, &c.path)) {
+                    a.refresh();
+                }
+            });
+        }
+    }
+
+    fn stop_list(&self) {
+        self.p.gen_.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn go_home(&mut self) {
-        self.run += 1;
-        core::cancel_list();
-        self.cur = None;
-        self.entries.clear();
-        self.view.clear();
-        self.sel.clear();
-        self.in_search = false;
-        self.searching = false;
-        self.loading = false;
-        self.error = None;
+        self.p.run = next_run();
+        self.stop_list();
+        self.p.cur = None;
+        self.p.entries.clear();
+        self.p.view.clear();
+        self.p.sel.clear();
+        self.p.in_search = false;
+        self.p.searching = false;
+        self.p.loading = false;
+        self.p.error = None;
     }
 
     pub fn browse(&mut self, id: &str, path: &str) {
-        self.run += 1;
-        let me = self.run;
-        self.cur = Some(Cur { id: id.to_string(), path: path.to_string() });
-        self.entries.clear();
-        self.view.clear();
-        self.sel.clear();
-        self.anchor = None;
-        self.exts.clear();
-        self.error = None;
-        self.note.clear();
-        self.in_search = false;
-        self.searching = false;
-        self.scanned = 0;
-        self.loading = true;
-        self.f.reset(); // a fresh folder starts with fresh filters, like the old interface
+        self.p.run = next_run();
+        let me = self.p.run;
+        self.p.cur = Some(Cur { id: id.to_string(), path: path.to_string() });
+        self.p.entries.clear();
+        self.p.view.clear();
+        self.p.sel.clear();
+        self.p.anchor = None;
+        self.p.exts.clear();
+        self.p.error = None;
+        self.p.note.clear();
+        self.p.in_search = false;
+        self.p.searching = false;
+        self.p.scanned = 0;
+        self.p.loading = true;
+        self.p.f.reset(); // a fresh folder starts with fresh filters, like the old interface
         let op = match self.op_pub(id) {
             Ok((op, _)) => op,
             Err(e) => {
-                self.loading = false;
-                self.error = Some(("Couldn't load this folder".into(), e));
+                self.p.loading = false;
+                self.p.error = Some(("Couldn't load this folder".into(), e));
                 return;
             }
         };
-        let (sink, path, live) = (self.sink(), path.to_string(), core::begin_list());
+        let (sink, path, g) = (self.sink(), path.to_string(), self.p.gen_.clone());
+        let live = g.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.rt.spawn(async move {
             let s2 = sink.clone();
             let res = core::stream(&op, &path, move |batch| {
-                core::list_live(live) && {
+                core::list_live(&g, live) && {
                     s2.send(Msg::Entries { run: me, batch });
                     true
                 }
@@ -489,8 +637,8 @@ impl App {
     }
 
     pub fn refresh(&mut self) {
-        if let Some(c) = &self.cur
-            && !self.in_search
+        if let Some(c) = &self.p.cur
+            && !self.p.in_search
         {
             let (id, path) = (c.id.clone(), c.path.clone());
             self.browse(&id, &path);
@@ -498,11 +646,12 @@ impl App {
     }
 
     pub fn deep_search(&mut self) {
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         let (id, path) = (c.id.clone(), c.path.clone());
-        let name = self.f.name.trim().to_lowercase();
+        let name = self.p.f.name.trim().to_lowercase();
         let mut wanted: Vec<String> = vec![];
         for t in self
+            .p
             .f
             .kind
             .to_lowercase()
@@ -520,29 +669,30 @@ impl App {
         wanted.sort();
         wanted.dedup();
         if name.is_empty() && wanted.is_empty() {
-            self.note = "Type a name and/or an extension (e.g. php, sh) first, then search all subfolders.".into();
+            self.p.note = "Type a name and/or an extension (e.g. php, sh) first, then search all subfolders.".into();
             return;
         }
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
         };
-        self.run += 1;
-        let me = self.run;
-        self.entries.clear();
-        self.sel.clear();
-        self.exts.clear();
-        self.error = None;
-        self.note.clear();
-        self.in_search = true;
-        self.searching = true;
-        self.loading = false;
-        self.scanned = 0;
-        self.view_dirty = true;
-        let (sink, live) = (self.sink(), core::begin_list());
+        self.p.run = next_run();
+        let me = self.p.run;
+        self.p.entries.clear();
+        self.p.sel.clear();
+        self.p.exts.clear();
+        self.p.error = None;
+        self.p.note.clear();
+        self.p.in_search = true;
+        self.p.searching = true;
+        self.p.loading = false;
+        self.p.scanned = 0;
+        self.p.view_dirty = true;
+        let (sink, g) = (self.sink(), self.p.gen_.clone());
+        let live = g.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.rt.spawn(async move {
             let s2 = sink.clone();
             let res = core::scan(&op, &path, &name, &wanted, move |h| {
-                core::list_live(live) && {
+                core::list_live(&g, live) && {
                     s2.send(Msg::Hits { run: me, scanned: h.scanned, batch: h.entries });
                     true
                 }
@@ -553,9 +703,9 @@ impl App {
     }
 
     pub fn stop_search(&mut self) {
-        self.run += 1;
-        self.searching = false;
-        core::cancel_list();
+        self.p.run = next_run();
+        self.p.searching = false;
+        self.stop_list();
     }
 
     fn add_entries(&mut self, batch: Vec<Entry>) {
@@ -563,21 +713,21 @@ impl App {
             if !e.is_dir {
                 let x = ext_of(&e.name);
                 if !x.is_empty() {
-                    *self.exts.entry(x).or_default() += 1;
+                    *self.p.exts.entry(x).or_default() += 1;
                 }
             }
-            self.entries.push(e);
+            self.p.entries.push(e);
         }
-        self.view_dirty = true;
+        self.p.view_dirty = true;
     }
 
     pub fn selected(&self) -> Vec<Entry> {
-        self.entries.iter().filter(|e| self.sel.contains(&e.path)).cloned().collect()
+        self.p.entries.iter().filter(|e| self.p.sel.contains(&e.path)).cloned().collect()
     }
 
     // ---- file operations -------------------------------------------------------------------------------------------
     pub fn start_upload(&mut self, paths: Vec<PathBuf>, dest: String) {
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         if paths.is_empty() {
             return;
         }
@@ -592,13 +742,13 @@ impl App {
             let res =
                 core::upload_core(&op, &dest, &paths, || core::transfer_live(me), move |p| s2.send(Msg::Progress { toast, p: p.clone() }))
                     .await;
-            sink.send(Msg::Transferred { toast, upload: true, dest, res });
+            sink.send(Msg::Transferred { toast, upload: true, conn: id, dest, res });
         });
     }
 
     pub fn start_download(&mut self, dest: PathBuf) {
         let items = self.selected();
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         if items.is_empty() {
             return;
         }
@@ -619,7 +769,51 @@ impl App {
                 move |p| s2.send(Msg::Progress { toast, p: p.clone() }),
             )
             .await;
-            sink.send(Msg::Transferred { toast, upload: false, dest: String::new(), res });
+            sink.send(Msg::Transferred { toast, upload: false, conn: String::new(), dest: String::new(), res });
+        });
+    }
+
+    /// Drag from the active panel onto panel `j`: copy the selection into the folder that panel shows.
+    pub fn copy_to_pane(&mut self, j: usize) {
+        let items = self.selected();
+        let (Some(src), Some(dst)) = (self.p.cur.as_ref().map(|c| c.id.clone()), self.panes.get(j).and_then(|q| q.cur.as_ref())) else {
+            self.toast(ToastKind::Info, "Open a storage in that panel first", "Then drop onto it to copy.");
+            return;
+        };
+        let (dconn, dest) = (dst.id.clone(), dst.path.clone());
+        if items.is_empty() {
+            return;
+        }
+        let (Ok((sop, _)), Ok((dop, _))) = (self.op_pub(&src), self.op_pub(&dconn)) else { return };
+        let toast = self.loading_toast(format!("Copying {}", plural(items.len(), "item")), true);
+        let (sink, me) = (self.sink(), core::begin_transfer());
+        let list: Vec<Item> = items.iter().map(|e| Item { path: e.path.clone(), is_dir: e.is_dir }).collect();
+        let tmp = std::env::temp_dir()
+            .join("ztorage-copy")
+            .join(format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        // ponytail: goes through a temp folder (download, then upload); stream straight across if huge copies matter
+        self.rt.spawn(async move {
+            let res = async {
+                let s2 = sink.clone();
+                let down =
+                    core::download_core(&sop, &list, &tmp, || core::transfer_live(me), |p| s2.send(Msg::Progress { toast, p: p.clone() }))
+                        .await?;
+                let locals: Vec<PathBuf> = items.iter().map(|e| tmp.join(&e.name)).filter(|p| p.exists()).collect();
+                let s3 = sink.clone();
+                let mut up = core::upload_core(
+                    &dop,
+                    &dest,
+                    &locals,
+                    || core::transfer_live(me),
+                    move |p| s3.send(Msg::Progress { toast, p: p.clone() }),
+                )
+                .await?;
+                up.failed.extend(down.failed);
+                Ok(up)
+            }
+            .await;
+            let _ = tokio::fs::remove_dir_all(&tmp).await;
+            sink.send(Msg::Transferred { toast, upload: true, conn: dconn, dest, res });
         });
     }
 
@@ -638,7 +832,7 @@ impl App {
     }
 
     pub fn create_folder(&mut self, name: String) {
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         let (id, path) = (c.id.clone(), join_p(&c.path, &name));
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
@@ -651,7 +845,7 @@ impl App {
     }
 
     pub fn rename(&mut self, e: Entry, name: String) {
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
         let to = join_p(dir_of(&e.path), &name);
         let Ok((op, scheme)) = self.op_pub(&id) else {
@@ -665,7 +859,7 @@ impl App {
     }
 
     pub fn delete(&mut self, items: Vec<Entry>) {
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
@@ -682,7 +876,7 @@ impl App {
 
     /// Drag-move: `target` is "/" or "/a/b". Items already there, and folders onto themselves, are skipped.
     pub fn move_to(&mut self, target: &str) {
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
         let tdir = trim_slash(target).to_string();
         let items: Vec<Entry> =
@@ -712,7 +906,7 @@ impl App {
 
     pub fn open_entry(&mut self, e: Entry) {
         if e.is_dir {
-            if let Some(c) = &self.cur {
+            if let Some(c) = &self.p.cur {
                 let id = c.id.clone();
                 self.browse(&id, &to_abs(&e.path));
             }
@@ -763,22 +957,28 @@ impl App {
     }
 
     // ---- messages --------------------------------------------------------------------------------------------------
+    /// Run `f` on the panel that started list run `run`; a run nobody owns any more is dropped.
+    fn in_run(&mut self, run: u64, f: impl FnOnce(&mut App)) {
+        if let Some(i) = (0..self.panes.len()).find(|&i| if i == self.active { self.p.run == run } else { self.panes[i].run == run }) {
+            self.visit(i, f);
+        }
+    }
+
     fn handle(&mut self, m: Msg) {
         match m {
-            Msg::Entries { run, batch } if run == self.run => self.add_entries(batch),
-            Msg::Hits { run, scanned, batch } if run == self.run => {
-                self.scanned = scanned;
-                self.add_entries(batch);
-            }
-            Msg::ListDone { run, res } if run == self.run => {
-                self.loading = false;
-                self.searching = false;
-                self.view_dirty = true;
+            Msg::Entries { run, batch } => self.in_run(run, |a| a.add_entries(batch)),
+            Msg::Hits { run, scanned, batch } => self.in_run(run, |a| {
+                a.p.scanned = scanned;
+                a.add_entries(batch);
+            }),
+            Msg::ListDone { run, res } => self.in_run(run, |a| {
+                a.p.loading = false;
+                a.p.searching = false;
+                a.p.view_dirty = true;
                 if let Err(e) = res {
-                    self.error = Some((if self.in_search { "Search failed" } else { "Couldn't load this folder" }.into(), e));
+                    a.p.error = Some((if a.p.in_search { "Search failed" } else { "Couldn't load this folder" }.into(), e));
                 }
-            }
-            Msg::Entries { .. } | Msg::Hits { .. } | Msg::ListDone { .. } => {}
+            }),
             Msg::Connected(res) => {
                 self.form.busy = false;
                 match res {
@@ -806,7 +1006,7 @@ impl App {
                     t.cancellable = true;
                 }
             }
-            Msg::Transferred { toast, upload, dest, res } => {
+            Msg::Transferred { toast, upload, conn, dest, res } => {
                 let cancelled = self.cancelled.remove(&toast);
                 match res {
                     Ok(s) => {
@@ -834,8 +1034,8 @@ impl App {
                                 7,
                             );
                         }
-                        if upload && self.cur.as_ref().is_some_and(|c| same(&dest, &c.path)) {
-                            self.refresh();
+                        if upload {
+                            self.refresh_matching(&conn, &dest);
                         }
                     }
                     Err(e) => self.toast_update(
@@ -858,13 +1058,13 @@ impl App {
             },
             Msg::Renamed { from, to, name, res } => match res {
                 Ok(()) => {
-                    if let Some(e) = self.entries.iter_mut().find(|e| e.path == from) {
+                    if let Some(e) = self.p.entries.iter_mut().find(|e| e.path == from) {
                         e.name = name.clone();
                         e.path = to.clone();
                     }
-                    self.sel = HashSet::from([to.clone()]);
-                    self.anchor = Some(to);
-                    self.view_dirty = true;
+                    self.p.sel = HashSet::from([to.clone()]);
+                    self.p.anchor = Some(to);
+                    self.p.view_dirty = true;
                     self.toast(ToastKind::Success, "Renamed", name);
                 }
                 Err(e) => {
@@ -875,9 +1075,9 @@ impl App {
                 Ok(()) => {
                     let n = gone.len();
                     let gone: HashSet<String> = gone.into_iter().collect();
-                    self.entries.retain(|e| !gone.contains(&e.path));
-                    self.sel.clear();
-                    self.view_dirty = true;
+                    self.p.entries.retain(|e| !gone.contains(&e.path));
+                    self.p.sel.clear();
+                    self.p.view_dirty = true;
                     self.toast_update(toast, ToastKind::Success, Some(format!("Deleted {}", plural(n, "item"))), String::new(), 4);
                 }
                 Err(e) => {
@@ -888,9 +1088,9 @@ impl App {
             Msg::Moving { toast, desc } => self.toast_update(toast, ToastKind::Loading, None, desc, 0),
             Msg::Moved { toast, done, total, first_fail } => {
                 let moved: HashSet<String> = done.into_iter().collect();
-                self.entries.retain(|e| !moved.contains(&e.path));
-                self.sel.retain(|p| !moved.contains(p));
-                self.view_dirty = true;
+                self.p.entries.retain(|e| !moved.contains(&e.path));
+                self.p.sel.retain(|p| !moved.contains(p));
+                self.p.view_dirty = true;
                 let kind = if first_fail.is_some() { ToastKind::Warning } else { ToastKind::Success };
                 self.toast_update(toast, kind, Some(format!("Moved {} of {}", moved.len(), total)), first_fail.unwrap_or_default(), 6);
             }
@@ -901,7 +1101,7 @@ impl App {
                 match kind {
                     Pick::DownloadTo => self.start_download(paths[0].clone()),
                     _ => {
-                        if let Some(c) = &self.cur {
+                        if let Some(c) = &self.p.cur {
                             let dest = c.path.clone();
                             self.start_upload(paths, dest);
                         }
@@ -922,7 +1122,7 @@ impl App {
     }
 
     pub fn open_external(&mut self, e: Entry) {
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
@@ -952,7 +1152,7 @@ impl App {
         if let Some(next) = self.toasts.iter().filter_map(|t| t.expires).min() {
             self.ctx.request_repaint_after(next.saturating_duration_since(now) + Duration::from_millis(20));
         }
-        if self.view_dirty {
+        if self.p.view_dirty {
             self.rebuild_view();
         }
     }
@@ -964,7 +1164,7 @@ impl App {
         if cmd(ctx, Key::B) {
             self.sidebar_open = !self.sidebar_open;
         }
-        if self.cur.is_none() || self.dialog.is_some() {
+        if self.p.cur.is_none() || self.dialog.is_some() {
             return;
         }
         if cmd(ctx, Key::K) {
@@ -974,7 +1174,7 @@ impl App {
             return;
         }
         if cmd(ctx, Key::A) {
-            self.sel = self.view.iter().map(|&i| self.entries[i].path.clone()).collect();
+            self.p.sel = self.p.view.iter().map(|&i| self.p.entries[i].path.clone()).collect();
         }
         let key = |ctx: &egui::Context, k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if key(ctx, Key::Delete) {
@@ -982,8 +1182,8 @@ impl App {
         } else if key(ctx, Key::F2) {
             self.ask_rename();
         } else if key(ctx, Key::Escape) {
-            self.sel.clear();
-        } else if key(ctx, Key::Enter) && self.sel.len() == 1 {
+            self.p.sel.clear();
+        } else if key(ctx, Key::Enter) && self.p.sel.len() == 1 {
             let e = self.selected().remove(0);
             self.open_entry(e);
         }
@@ -1005,7 +1205,7 @@ impl App {
     }
 
     pub fn ask_rename(&mut self) {
-        if self.sel.len() != 1 {
+        if self.p.sel.len() != 1 {
             return;
         }
         let e = self.selected().remove(0);
@@ -1054,7 +1254,8 @@ impl App {
                 if self.sidebar_open {
                     ui.label(RichText::new("Workspace").size(12.0).color(p.muted_fg));
                 }
-                if self.nav_item(ui, "dashboard", "Overview", self.cur.is_none()).clicked() {
+                if self.nav_item(ui, "dashboard", "Overview", self.page == Page::Browse && self.p.cur.is_none()).clicked() {
+                    self.page = Page::Browse;
                     self.go_home();
                 }
                 ui.add_space(6.0);
@@ -1063,12 +1264,17 @@ impl App {
                 }
                 let mut open = None;
                 for c in self.conns.clone() {
-                    let on = self.cur.as_ref().is_some_and(|x| x.id == c.id);
-                    if self.nav_item(ui, if c.kind == "fs" { "hard-drive" } else { "cloud" }, &c.name, on).clicked() {
+                    let on = self.page == Page::Browse && self.p.cur.as_ref().is_some_and(|x| x.id == c.id);
+                    let r = self.nav_item(ui, if c.kind == "fs" { "hard-drive" } else { "cloud" }, &c.name, on);
+                    if crate::split::drag_moved(&r) {
+                        self.card_drag.get_or_insert_with(|| c.id.clone());
+                    }
+                    if r.clicked() {
                         open = Some(c.id);
                     }
                 }
                 if let Some(id) = open {
+                    self.page = Page::Browse;
                     self.browse(&id, "/");
                 }
                 if self.nav_item(ui, "plus", "Connect storage", false).clicked() {
@@ -1078,13 +1284,16 @@ impl App {
                     if self.nav_item(ui, if self.dark { "sun" } else { "moon" }, "Light / dark", false).clicked() {
                         self.set_dark(!self.dark);
                     }
+                    if self.nav_item(ui, "sliders", "Settings", self.page == Page::Settings).clicked() {
+                        self.page = Page::Settings;
+                    }
                 });
             });
     }
 
     fn nav_item(&self, ui: &mut egui::Ui, ico: &str, label: &str, selected: bool) -> egui::Response {
         let p = self.palette;
-        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click_and_drag());
         if selected || r.hovered() {
             ui.painter().rect_filled(rect, 8.0, if selected { p.accent } else { p.accent.gamma_multiply(0.55) });
         }
@@ -1125,22 +1334,60 @@ impl App {
                     {
                         self.sidebar_open = !self.sidebar_open;
                     }
-                    self.breadcrumb(ui);
-                    if self.cur.is_some() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.filter_box(ui));
+                    if self.panes.len() == 1 || self.page == Page::Settings {
+                        self.breadcrumb(ui);
+                    }
+                    if self.page == Page::Browse {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if self.p.cur.is_some() {
+                                self.filter_box(ui);
+                            }
+                            self.split_menu(ui);
+                        });
                     }
                 });
             });
     }
 
-    fn breadcrumb(&mut self, ui: &mut egui::Ui) {
+    /// Choose the split layout; options that don't fit the window are disabled.
+    fn split_menu(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        let area = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(ui.ctx().content_rect().width() - if self.sidebar_open { 248.0 } else { 60.0 }, ui.ctx().content_rect().height() - 52.0),
+        );
+        let cap = self.capacity(area);
+        let r = ui::icon_button(ui, &p, Kind::Ghost, "columns", "Split view");
+        egui::Popup::menu(&r).show(|ui| {
+            for (n, cols, label) in [
+                (1, 1, "Single panel"),
+                (2, 2, "2 panels"),
+                (3, 3, "3 panels"),
+                (4, 4, "4 panels in a row"),
+                (4, 2, "4 panels, 2 × 2 grid"),
+            ] {
+                let on = n == self.panes.len() && (n == 1 || cols == self.max_cols);
+                let text = format!("{}{label}", if on { "✓  " } else { "     " });
+                if ui.add_enabled(n <= cap, egui::Button::new(text).frame(false).min_size(vec2(200.0, 28.0))).clicked() {
+                    self.set_layout(n, cols);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    pub(crate) fn breadcrumb(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         let sep = |ui: &mut egui::Ui| {
             let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             icon("chevron-right", 14.0, p.muted_fg).paint_at(ui, r);
         };
         ui.spacing_mut().item_spacing.x = 6.0;
-        let Some(cur) = &self.cur else {
+        if self.page == Page::Settings {
+            ui.label(RichText::new("Settings").color(p.foreground));
+            return;
+        }
+        let Some(cur) = &self.p.cur else {
             ui.label(RichText::new("Overview").color(p.foreground));
             return;
         };
@@ -1159,7 +1406,9 @@ impl App {
             ui.label(&name);
         } else {
             let r = link(ui, &name);
-            self.crumb_rects.push(("/".into(), r.rect));
+            if self.cur_i == self.active {
+                self.crumb_rects.push(("/".into(), r.rect));
+            }
             if r.clicked() {
                 go = Some(Some("/".into()));
             }
@@ -1172,7 +1421,9 @@ impl App {
                     ui.label(part);
                 } else {
                     let r = link(ui, part);
-                    self.crumb_rects.push((acc.clone(), r.rect));
+                    if self.cur_i == self.active {
+                        self.crumb_rects.push((acc.clone(), r.rect));
+                    }
                     if r.clicked() {
                         go = Some(Some(acc.clone()));
                     }
@@ -1182,7 +1433,7 @@ impl App {
         match go {
             Some(None) => self.go_home(),
             Some(Some(path)) => {
-                let id = self.cur.as_ref().unwrap().id.clone();
+                let id = self.p.cur.as_ref().unwrap().id.clone();
                 self.browse(&id, &path);
             }
             None => {}
@@ -1200,7 +1451,7 @@ impl App {
                     ui.add(icon("search", 16.0, p.muted_fg));
                     let w = ui.available_width() - 56.0;
                     let te = ui.add(
-                        egui::TextEdit::singleline(&mut self.f.name)
+                        egui::TextEdit::singleline(&mut self.p.f.name)
                             .frame(egui::Frame::NONE)
                             .hint_text(RichText::new("Filter this folder").color(p.muted_fg))
                             .desired_width(w)
@@ -1219,7 +1470,7 @@ impl App {
             self.focus_filter = false;
         }
         if te.changed() {
-            self.view_dirty = true;
+            self.p.view_dirty = true;
         }
         if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.deep_search();
@@ -1234,13 +1485,11 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.sidebar(ui);
         self.top_bar(ui);
-        CentralPanel::default().frame(Frame::new().fill(self.palette.background)).show(ui, |ui| {
-            if self.cur.is_some() {
-                self.files_view(ui);
-            } else {
-                self.home_view(ui);
-            }
+        CentralPanel::default().frame(Frame::new().fill(self.palette.background)).show(ui, |ui| match self.page {
+            Page::Settings => self.settings_view(ui),
+            Page::Browse => self.panes_view(ui),
         });
+        self.card_menu_view(&ctx);
         self.dialogs(&ctx);
         self.toasts_view(&ctx);
         self.drop_overlay(&ctx);

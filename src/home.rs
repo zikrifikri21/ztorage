@@ -7,6 +7,30 @@ use crate::{
 use egui::{Align, Align2, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
 
 impl App {
+    /// A split panel with no storage open yet: just pick one.
+    pub fn pane_home(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let mut open = None;
+        Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(ui::strong("Choose a storage").size(16.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.close_button(ui));
+            });
+            ui.add_space(6.0);
+            for c in &self.conns {
+                if ui::button(ui, &p, Kind::Outline, Some(if c.kind == "fs" { "hard-drive" } else { "cloud" }), &c.name).clicked() {
+                    open = Some(c.id.clone());
+                }
+            }
+            if self.conns.is_empty() {
+                ui.label(ui::muted(&p, "No storage connected yet."));
+            }
+        });
+        if let Some(id) = open {
+            self.browse(&id, "/");
+        }
+    }
+
     pub fn home_view(&mut self, ui: &mut Ui) {
         let p = self.palette;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -40,7 +64,7 @@ impl App {
                         for c in row {
                             let label = self.presets.iter().find(|x| x.id == c.kind).map(|x| x.label).unwrap_or("");
                             ui.allocate_ui(vec2(w, 0.0), |ui| {
-                                card_frame(&p).inner_margin(Margin::same(20)).show(ui, |ui| {
+                                let fr = card_frame(&p).inner_margin(Margin::same(20)).show(ui, |ui| {
                                     ui.vertical(|ui| {
                                         ui.set_width(w - 42.0);
                                         ui.horizontal(|ui| {
@@ -71,6 +95,17 @@ impl App {
                                         });
                                     });
                                 });
+                                // drag the card to split; right-click for the menu (buttons inside keep their own clicks)
+                                let d = ui.interact(fr.response.rect, ui.scope_id().with(("home_card", &c.id)), Sense::drag());
+                                if crate::split::drag_moved(&d) {
+                                    self.card_drag.get_or_insert_with(|| c.id.clone());
+                                }
+                                if let Some(pos) = ui.input(|i| {
+                                    i.pointer.button_clicked(egui::PointerButton::Secondary).then(|| i.pointer.interact_pos()).flatten()
+                                }) && fr.response.rect.contains(pos)
+                                {
+                                    self.card_menu = Some((c.id.clone(), pos));
+                                }
                             });
                         }
                     });
@@ -88,6 +123,35 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Right-click menu of a storage card in Overview.
+    pub fn card_menu_view(&mut self, ctx: &egui::Context) {
+        let Some((id, pos)) = self.card_menu.clone() else { return };
+        let (mut pick, mut close) = (0, false);
+        let area = egui::Area::new(egui::Id::unique("card_menu")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(190.0);
+                if ui.add(egui::Button::new("Open").frame(false).min_size(vec2(190.0, 28.0))).clicked() {
+                    pick = 1;
+                }
+                let can = self.panes.len() < MAX_PANES;
+                if ui.add_enabled(can, egui::Button::new("Open in split panel").frame(false).min_size(vec2(190.0, 28.0))).clicked() {
+                    pick = 2;
+                }
+            });
+        });
+        if ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        match pick {
+            1 => self.open_in(self.active, &id),
+            2 => self.open_in_new_panel(&id),
+            _ => {}
+        }
+        if pick > 0 || close {
+            self.card_menu = None;
+        }
     }
 
     fn empty_state(&mut self, ui: &mut Ui) {

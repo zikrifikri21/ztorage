@@ -5,6 +5,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Split view: up to 4 panels (one row, 2 x 2 grid, or responsive wrap), each with its own storage, folder, scroll and clickable path. Drag files from one panel to another to copy them between storages.
+- Drag a storage card from Overview (or the sidebar) onto a layout palette to split, or right-click it and choose "Open in split panel".
+- Card view for files and folders (folders as a stack of papers), switchable next to the List view.
+- Settings page: card size, hover lift and folder color, saved to `settings.json`.
+- Close button on every panel.
+
+### Changed
+- List columns hide Modified, then Size, in narrow panels; the filter row wraps instead of overflowing.
+
 ## [0.1.1] - 2026-12-18
 
 ### Added

@@ -150,7 +150,7 @@ impl App {
     // ---- preview ---------------------------------------------------------------------------------------------------
     pub fn open_preview(&mut self, e: Entry) {
         let ext = ext_of(&e.name);
-        let Some(c) = &self.cur else { return };
+        let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
         let (body, limit) = if IMAGE_EXT.contains(&ext.as_str()) {
             if e.size > MAX_IMAGE {

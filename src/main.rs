@@ -1,11 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
+mod cards;
 mod core;
 mod dialogs;
 mod files;
 mod google;
 mod home;
 mod icons;
+mod settings;
+mod split;
 mod theme;
 mod ui;
 

@@ -27,7 +27,7 @@ fn day_start(d: NaiveDate) -> i64 {
     Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().map(|x| x.timestamp()).unwrap_or(i64::MIN)
 }
 
-enum Act {
+pub(crate) enum Act {
     NewFolder,
     UploadFiles,
     UploadDir,
@@ -87,19 +87,20 @@ fn menu_item(ui: &mut Ui, p: &crate::theme::Palette, ico: &str, label: &str, sho
 
 impl App {
     pub fn rebuild_view(&mut self) {
-        self.view_dirty = false;
-        let q = self.f.name.to_lowercase();
-        let types = tokens(&self.f.kind);
+        self.p.view_dirty = false;
+        let q = self.p.f.name.to_lowercase();
+        let types = tokens(&self.p.f.kind);
         let group = |w: &str| types.iter().any(|t| t == w || *t == format!("{w}s"));
-        let (from, to) = (self.f.from.map(day_start), self.f.to.or(self.f.from).map(|d| day_start(d) + 86_400 - 1));
-        let (smin, smax) = match self.f.size {
+        let (from, to) = (self.p.f.from.map(day_start), self.p.f.to.or(self.p.f.from).map(|d| day_start(d) + 86_400 - 1));
+        let (smin, smax) = match self.p.f.size {
             SizeFilter::Any => (0, u64::MAX),
             SizeFilter::Small => (0, 1 << 20),
             SizeFilter::Medium => (1 << 20, 100 << 20),
             SizeFilter::Large => (100 << 20, u64::MAX),
         };
-        let by_meta = from.is_some() || self.f.size != SizeFilter::Any; // folders carry no size/date, so these filters hide them
+        let by_meta = from.is_some() || self.p.f.size != SizeFilter::Any; // folders carry no size/date, so these filters hide them
         let mut v: Vec<usize> = self
+            .p
             .entries
             .iter()
             .enumerate()
@@ -129,7 +130,7 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
-        let (key, asc, ents) = (self.sort_key, self.sort_asc, &self.entries);
+        let (key, asc, ents) = (self.p.sort_key, self.p.sort_asc, &self.p.entries);
         v.sort_by(|&a, &b| {
             let (a, b) = (&ents[a], &ents[b]);
             let o = match key {
@@ -139,19 +140,31 @@ impl App {
             };
             b.is_dir.cmp(&a.is_dir).then(if asc { o } else { o.reverse() }) // folders stay on top
         });
-        self.view = v;
+        self.p.view = v;
     }
 
     pub fn files_view(&mut self, ui: &mut Ui) {
         let p = self.palette;
         let mut acts: Vec<Act> = vec![];
-        self.row_rects.clear();
-        Frame::new().inner_margin(Margin::same(PAGE_PAD as i8)).show(ui, |ui| {
+        let pad = if self.panes.len() > 1 { 12 } else { PAGE_PAD as i8 };
+        if self.p.view_dirty {
+            self.rebuild_view();
+        }
+        Frame::new().inner_margin(Margin::same(pad)).show(ui, |ui| {
+            let w0 = ui.available_width();
             ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+            if self.panes.len() > 1 {
+                ui.horizontal(|ui| {
+                    self.breadcrumb(ui); // each panel has its own clickable path
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.close_button(ui));
+                });
+                ui.set_max_width(w0);
+            }
             self.toolbar(ui, &mut acts);
             self.filter_row(ui, &mut acts);
+            ui.set_max_width(w0); // egui widens a Ui when a row overflows; keep everything below inside the panel
             self.status_line(ui, &mut acts);
-            if let Some((title, msg)) = self.error.clone() {
+            if let Some((title, msg)) = self.p.error.clone() {
                 Frame::new().stroke(Stroke::new(1.0, p.destructive)).corner_radius(10).inner_margin(Margin::symmetric(14, 10)).show(
                     ui,
                     |ui| {
@@ -165,7 +178,11 @@ impl App {
                     },
                 );
             }
-            self.table(ui, &mut acts);
+            if self.settings.cards {
+                self.cards(ui, &mut acts);
+            } else {
+                self.table(ui, &mut acts);
+            }
         });
         for a in acts {
             match a {
@@ -174,22 +191,22 @@ impl App {
                 Act::UploadDir => self.pick(Pick::Folders),
                 Act::Refresh => self.refresh(),
                 Act::Download => {
-                    if !self.sel.is_empty() {
+                    if !self.p.sel.is_empty() {
                         self.pick(Pick::DownloadTo)
                     }
                 }
                 Act::Rename => self.ask_rename(),
                 Act::Delete => self.ask_delete(),
-                Act::ClearSel => self.sel.clear(),
+                Act::ClearSel => self.p.sel.clear(),
                 Act::Deep => self.deep_search(),
                 Act::ClearFilters => {
-                    self.f.reset();
-                    self.view_dirty = true;
+                    self.p.f.reset();
+                    self.p.view_dirty = true;
                 }
                 Act::Sort(k) => {
-                    self.sort_asc = if self.sort_key == k { !self.sort_asc } else { true };
-                    self.sort_key = k;
-                    self.view_dirty = true;
+                    self.p.sort_asc = if self.p.sort_key == k { !self.p.sort_asc } else { true };
+                    self.p.sort_key = k;
+                    self.p.view_dirty = true;
                 }
                 Act::Stop => self.stop_search(),
                 Act::Back => self.refresh_force(),
@@ -198,7 +215,7 @@ impl App {
     }
 
     fn refresh_force(&mut self) {
-        if let Some(c) = &self.cur {
+        if let Some(c) = &self.p.cur {
             let (id, path) = (c.id.clone(), c.path.clone());
             self.browse(&id, &path);
         }
@@ -231,28 +248,67 @@ impl App {
             if ui::icon_button(ui, &p, Kind::Outline, "refresh", "Refresh").clicked() {
                 acts.push(Act::Refresh);
             }
-            if !self.sel.is_empty() {
+            for (cards, ico, tip) in [(false, "list", "List"), (true, "layout-grid", "Cards")] {
+                let kind = if self.settings.cards == cards { Kind::Outline } else { Kind::Ghost };
+                if ui::icon_button(ui, &p, kind, ico, tip).clicked() && self.settings.cards != cards {
+                    self.settings.cards = cards;
+                    crate::core::save_settings(&self.settings);
+                }
+            }
+            if !self.p.sel.is_empty() {
+                let narrow = ui.available_width() < 520.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui::button(ui, &p, Kind::Ghost, None, "Clear").clicked() {
+                    // narrow panels get icon-only buttons so nothing overlaps
+                    let one = self.p.sel.len() == 1;
+                    let b = |ui: &mut Ui, kind: Kind, ico: &str, label: &str, on: bool| {
+                        let r = if narrow {
+                            ui.add_enabled(
+                                on,
+                                egui::Button::image(icon(
+                                    ico,
+                                    16.0,
+                                    if kind == Kind::Destructive { p.destructive_fg } else { p.foreground },
+                                ))
+                                .min_size(vec2(34.0, 34.0))
+                                .corner_radius(8)
+                                .fill(if kind == Kind::Destructive {
+                                    p.destructive
+                                } else {
+                                    Color32::TRANSPARENT
+                                }),
+                            )
+                            .on_hover_text(label)
+                        } else {
+                            ui.add_enabled(
+                                on,
+                                egui::Button::image_and_text(
+                                    icon(ico, 16.0, if kind == Kind::Destructive { p.destructive_fg } else { p.foreground }),
+                                    RichText::new(label).color(if kind == Kind::Destructive { p.destructive_fg } else { p.foreground }),
+                                )
+                                .corner_radius(8)
+                                .min_size(vec2(0.0, 36.0))
+                                .fill(if kind == Kind::Destructive {
+                                    p.destructive
+                                } else {
+                                    Color32::TRANSPARENT
+                                }),
+                            )
+                        };
+                        r.clicked()
+                    };
+                    if b(ui, Kind::Ghost, "x", "Clear", true) {
                         acts.push(Act::ClearSel);
                     }
-                    if ui::button(ui, &p, Kind::Destructive, Some("trash-2"), "Delete").clicked() {
+                    if b(ui, Kind::Destructive, "trash-2", "Delete", true) {
                         acts.push(Act::Delete);
                     }
-                    if ui
-                        .add_enabled(
-                            self.sel.len() == 1,
-                            egui::Button::image_and_text(icon("pencil", 16.0, p.foreground), RichText::new("Rename").color(p.foreground))
-                                .corner_radius(8),
-                        )
-                        .clicked()
-                    {
+                    if b(ui, Kind::Outline, "pencil", "Rename", one) {
                         acts.push(Act::Rename);
                     }
-                    if ui::button(ui, &p, Kind::Outline, Some("download"), "Download").clicked() {
+                    if b(ui, Kind::Outline, "download", "Download", true) {
                         acts.push(Act::Download);
                     }
-                    ui::badge(ui, &p, &format!("{} selected", self.sel.len()));
+                    ui::badge(ui, &p, &format!("{} selected", self.p.sel.len()));
                 });
             }
         });
@@ -260,12 +316,34 @@ impl App {
 
     fn filter_row(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let p = self.palette;
-        ui.horizontal_wrapped(|ui| {
+        // wide panels keep everything on one line; narrow ones put the search buttons on a second line
+        let w = ui.available_width();
+        let wide = w >= 780.0;
+        let buttons = |ui: &mut Ui, acts: &mut Vec<Act>, pad: bool| {
+            ui.vertical(|ui| {
+                if pad {
+                    ui.add_space(20.0); // lines the buttons up with the inputs, which have a label above them
+                }
+                ui.horizontal(|ui| {
+                    if ui::button(ui, &p, Kind::Outline, Some("search"), "Search all subfolders")
+                        .on_hover_text("Scan every folder below this one for the name / type (Enter does the same)")
+                        .clicked()
+                    {
+                        acts.push(Act::Deep);
+                    }
+                    if ui::button(ui, &p, Kind::Ghost, None, "Clear").clicked() {
+                        acts.push(Act::ClearFilters);
+                    }
+                });
+            });
+        };
+        ui.horizontal(|ui| {
             // Type, with suggestions made of the extensions actually present in this folder
-            let before = self.f.kind.clone();
-            let te = ui::field(ui, &p, "Type", &mut self.f.kind, "e.g. php, sh, pdf", 176.0, false);
-            if self.f.kind != before {
-                self.view_dirty = true;
+            let before = self.p.f.kind.clone();
+            let type_w = if wide { 176.0 } else { (w - 116.0 - 100.0 - 44.0).clamp(80.0, 176.0) };
+            let te = ui::field(ui, &p, "Type", &mut self.p.f.kind, "e.g. php, sh, pdf", type_w, false);
+            if self.p.f.kind != before {
+                self.p.view_dirty = true;
             }
             if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 acts.push(Act::Deep);
@@ -279,42 +357,34 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.label(RichText::new("Size").size(12.0).color(p.muted_fg));
-                let label = match self.f.size {
+                let label = match self.p.f.size {
                     SizeFilter::Any => "Any",
                     SizeFilter::Small => "Under 1 MB",
                     SizeFilter::Medium => "1–100 MB",
                     SizeFilter::Large => "Over 100 MB",
                 };
-                let before = self.f.size;
-                egui::ComboBox::from_id_salt("size").selected_text(label).width(120.0).show_ui(ui, |ui| {
+                let before = self.p.f.size;
+                egui::ComboBox::from_id_salt("size").selected_text(label).width(if wide { 120.0 } else { 100.0 }).show_ui(ui, |ui| {
                     for (v, t) in [
                         (SizeFilter::Any, "Any"),
                         (SizeFilter::Small, "Under 1 MB"),
                         (SizeFilter::Medium, "1–100 MB"),
                         (SizeFilter::Large, "Over 100 MB"),
                     ] {
-                        ui.selectable_value(&mut self.f.size, v, t);
+                        ui.selectable_value(&mut self.p.f.size, v, t);
                     }
                 });
-                if self.f.size != before {
-                    self.view_dirty = true;
+                if self.p.f.size != before {
+                    self.p.view_dirty = true;
                 }
             });
-            ui.vertical(|ui| {
-                ui.add_space(20.0); // lines the buttons up with the inputs, which have a label above them
-                ui.horizontal(|ui| {
-                    if ui::button(ui, &p, Kind::Outline, Some("search"), "Search all subfolders")
-                        .on_hover_text("Scan every folder below this one for the name / type (Enter does the same)")
-                        .clicked()
-                    {
-                        acts.push(Act::Deep);
-                    }
-                    if ui::button(ui, &p, Kind::Ghost, None, "Clear").clicked() {
-                        acts.push(Act::ClearFilters);
-                    }
-                });
-            });
+            if wide {
+                buttons(ui, acts, true);
+            }
         });
+        if !wide {
+            buttons(ui, acts, false);
+        }
     }
 
     fn type_suggestions(&mut self, ctx: &egui::Context, te: &egui::Response) {
@@ -332,11 +402,12 @@ impl App {
             open
         };
         ctx.data_mut(|d| d.insert_temp(id, open));
-        if !open || self.exts.is_empty() {
+        if !open || self.p.exts.is_empty() {
             return;
         }
-        let last = self.f.kind.rsplit(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or("").trim_start_matches('.').to_lowercase();
-        let mut list: Vec<(&String, &usize)> = self.exts.iter().filter(|(x, _)| x.starts_with(&last) && **x != last).collect();
+        let last =
+            self.p.f.kind.rsplit(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or("").trim_start_matches('.').to_lowercase();
+        let mut list: Vec<(&String, &usize)> = self.p.exts.iter().filter(|(x, _)| x.starts_with(&last) && **x != last).collect();
         list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         if list.is_empty() {
             return;
@@ -362,23 +433,23 @@ impl App {
             });
         ctx.data_mut(|d| d.insert_temp(id.with("inside"), inside.response.contains_pointer()));
         if let Some(x) = pick {
-            let cut = self.f.kind.rfind(|c: char| c == ',' || c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
-            self.f.kind.truncate(cut);
-            self.f.kind.push_str(&x);
-            self.view_dirty = true;
+            let cut = self.p.f.kind.rfind(|c: char| c == ',' || c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
+            self.p.f.kind.truncate(cut);
+            self.p.f.kind.push_str(&x);
+            self.p.view_dirty = true;
             ctx.data_mut(|d| d.insert_temp(id, false));
         }
     }
 
     fn date_filter(&mut self, ui: &mut Ui) {
         let p = self.palette;
-        let label = match (self.f.from, self.f.to) {
+        let label = match (self.p.f.from, self.p.f.to) {
             (None, _) => "Any date".to_string(),
             (Some(a), None) => a.format("%b %-d").to_string(),
             (Some(a), Some(b)) if a == b => a.format("%b %-d, %Y").to_string(),
             (Some(a), Some(b)) => format!("{} – {}", a.format("%b %-d"), b.format("%b %-d, %Y")),
         };
-        let color = if self.f.from.is_none() { p.muted_fg } else { p.foreground };
+        let color = if self.p.f.from.is_none() { p.muted_fg } else { p.foreground };
         let galley = ui.painter().layout_no_wrap(label, FontId::proportional(14.0), color);
         let (rect, r) = ui.allocate_exact_size(vec2((galley.size().x + 52.0).max(116.0), 36.0), Sense::click());
         ui.painter().rect(rect, 8.0, p.card, Stroke::new(1.0, if r.hovered() { p.primary } else { p.control }), StrokeKind::Inside);
@@ -392,16 +463,16 @@ impl App {
             ui.horizontal(|ui| {
                 for (t, days) in [("Today", 0), ("Last 7 days", 6), ("Last 30 days", 29)] {
                     if ui::button(ui, &p, Kind::Ghost, None, t).clicked() {
-                        self.f.from = Some(today - chrono::Duration::days(days));
-                        self.f.to = Some(today);
-                        self.f.cal_pending = false;
-                        self.f.cal_month = today.with_day(1).unwrap();
-                        self.view_dirty = true;
+                        self.p.f.from = Some(today - chrono::Duration::days(days));
+                        self.p.f.to = Some(today);
+                        self.p.f.cal_pending = false;
+                        self.p.f.cal_month = today.with_day(1).unwrap();
+                        self.p.view_dirty = true;
                     }
                 }
             });
             ui.horizontal_top(|ui| {
-                let m1 = self.f.cal_month;
+                let m1 = self.p.f.cal_month;
                 let m2 = if m1.month() == 12 {
                     NaiveDate::from_ymd_opt(m1.year() + 1, 1, 1)
                 } else {
@@ -425,7 +496,7 @@ impl App {
             };
             if prev {
                 if ui::icon_button(ui, &p, Kind::Ghost, "chevron-left", "Previous month").clicked() {
-                    self.f.cal_month = step(self.f.cal_month, -1);
+                    self.p.f.cal_month = step(self.p.f.cal_month, -1);
                 }
             } else {
                 ui.add_space(42.0);
@@ -437,7 +508,7 @@ impl App {
             if next {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui::icon_button(ui, &p, Kind::Ghost, "chevron-right", "Next month").clicked() {
-                        self.f.cal_month = step(self.f.cal_month, 1);
+                        self.p.f.cal_month = step(self.p.f.cal_month, 1);
                     }
                 });
             }
@@ -452,7 +523,7 @@ impl App {
         });
         let lead = first.weekday().num_days_from_sunday() as i64;
         let today = Local::now().date_naive();
-        let (a, b) = (self.f.from, self.f.to.or(self.f.from));
+        let (a, b) = (self.p.f.from, self.p.f.to.or(self.p.f.from));
         for week in 0..6 {
             ui.horizontal(|ui| {
                 for dow in 0..7 {
@@ -479,15 +550,15 @@ impl App {
                     }
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, day.day().to_string(), FontId::proportional(13.0), fg);
                     if resp.clicked() {
-                        if self.f.cal_pending {
-                            let s = self.f.from.unwrap_or(day);
-                            (self.f.from, self.f.to) = (Some(s.min(day)), Some(s.max(day)));
-                            self.f.cal_pending = false;
+                        if self.p.f.cal_pending {
+                            let s = self.p.f.from.unwrap_or(day);
+                            (self.p.f.from, self.p.f.to) = (Some(s.min(day)), Some(s.max(day)));
+                            self.p.f.cal_pending = false;
                         } else {
-                            (self.f.from, self.f.to) = (Some(day), None);
-                            self.f.cal_pending = true;
+                            (self.p.f.from, self.p.f.to) = (Some(day), None);
+                            self.p.f.cal_pending = true;
                         }
-                        self.view_dirty = true;
+                        self.p.view_dirty = true;
                     }
                 }
             });
@@ -496,32 +567,32 @@ impl App {
 
     fn status_line(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let p = self.palette;
-        let shown = self.view.len();
-        let hit = if self.f.active() { format!(" · {shown} match") } else { String::new() };
+        let shown = self.p.view.len();
+        let hit = if self.p.f.active() { format!(" · {shown} match") } else { String::new() };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.set_min_height(24.0);
             let small = |t: String| RichText::new(t).size(13.0).color(p.muted_fg);
-            if !self.note.is_empty() {
-                ui.label(small(self.note.clone()));
-            } else if self.in_search {
-                if self.searching {
+            if !self.p.note.is_empty() {
+                ui.label(small(self.p.note.clone()));
+            } else if self.p.in_search {
+                if self.p.searching {
                     ui.add(egui::Spinner::new().size(14.0).color(p.primary));
-                    ui.label(small(format!("Searching all subfolders…  scanned {} · found {}{hit}", self.scanned, self.entries.len())));
+                    ui.label(small(format!("Searching all subfolders…  scanned {} · found {}{hit}", self.p.scanned, self.p.entries.len())));
                     if ui.link(RichText::new("Stop").size(13.0).color(p.primary)).clicked() {
                         acts.push(Act::Stop);
                     }
                 } else {
-                    ui.label(small(format!("Search finished  scanned {} · found {}{hit}", self.scanned, self.entries.len())));
+                    ui.label(small(format!("Search finished  scanned {} · found {}{hit}", self.p.scanned, self.p.entries.len())));
                 }
                 if ui.link(RichText::new("Back to folder").size(13.0).color(p.primary)).clicked() {
                     acts.push(Act::Back);
                 }
-            } else if self.loading {
+            } else if self.p.loading {
                 ui.add(egui::Spinner::new().size(14.0).color(p.primary));
-                ui.label(small(format!("Loading… {} so far{hit}", plural(self.entries.len(), "item"))));
+                ui.label(small(format!("Loading… {} so far{hit}", plural(self.p.entries.len(), "item"))));
             } else {
-                ui.label(small(format!("{}{hit}", plural(self.entries.len(), "item"))));
+                ui.label(small(format!("{}{hit}", plural(self.p.entries.len(), "item"))));
             }
         });
     }
@@ -530,26 +601,29 @@ impl App {
         let p = self.palette;
         let ctx = ui.ctx().clone();
         let h = ui.available_height().max(160.0);
-        let n = self.view.len();
-        let sel_count = self.view.iter().filter(|&&i| self.sel.contains(&self.entries[i].path)).count();
+        let n = self.p.view.len();
+        let sel_count = self.p.view.iter().filter(|&&i| self.p.sel.contains(&self.p.entries[i].path)).count();
         let outer = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12).show(ui, |ui| {
             ui.set_height(h - 2.0);
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let w = ui.available_width();
+            // narrow panels drop the Modified, then the Size, column so the name keeps room
+            let when_w = if w >= 640.0 { WHEN_W } else { 0.0 };
+            let size_w = if w >= 430.0 { SIZE_W } else { 0.0 };
             // header
             let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
             let name_x = hr.left() + CHECK_W;
-            let size_x = hr.right() - WHEN_W - SIZE_W;
-            let when_x = hr.right() - WHEN_W;
+            let size_x = hr.right() - when_w - size_w;
+            let when_x = hr.right() - when_w;
             let hid = ui.scope_id().with("hdr");
             let all = ui.interact(Rect::from_min_size(hr.min, vec2(CHECK_W, 40.0)), hid.with("all"), Sense::click());
             checkbox(ui, &p, pos2(hr.left() + 20.0, hr.center().y), Some(n > 0 && sel_count == n), sel_count > 0 && sel_count < n);
             if all.clicked() {
                 if sel_count == n {
-                    self.sel.clear();
+                    self.p.sel.clear();
                 } else {
-                    self.sel = self.view.iter().map(|&i| self.entries[i].path.clone()).collect();
+                    self.p.sel = self.p.view.iter().map(|&i| self.p.entries[i].path.clone()).collect();
                 }
             }
             for (k, label, x0, x1, right) in [
@@ -557,16 +631,19 @@ impl App {
                 (SortKey::Size, "Size", size_x, when_x, true),
                 (SortKey::Modified, "Modified", when_x, hr.right(), false),
             ] {
+                if x1 - x0 <= 0.0 {
+                    continue;
+                }
                 let r = ui
                     .interact(Rect::from_min_max(pos2(x0, hr.top()), pos2(x1, hr.bottom())), hid.with(label), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), p.muted_fg);
                 let gx = if right { x1 - 16.0 - g.size().x } else { x0 + 8.0 };
-                let arrow = self.sort_key == k;
+                let arrow = self.p.sort_key == k;
                 let gw = g.size().x;
                 ui.painter().galley(pos2(gx, hr.center().y - g.size().y / 2.0), g, p.muted_fg);
                 if arrow {
-                    icon(if self.sort_asc { "chevron-up" } else { "chevron-down" }, 12.0, p.muted_fg)
+                    icon(if self.p.sort_asc { "chevron-up" } else { "chevron-down" }, 12.0, p.muted_fg)
                         .paint_at(ui, Rect::from_center_size(pos2(gx + gw + 10.0, hr.center().y), Vec2::splat(12.0)));
                 }
                 if r.clicked() {
@@ -576,11 +653,11 @@ impl App {
             ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0, p.border));
 
             if n == 0 {
-                if !self.loading && !self.searching {
+                if !self.p.loading && !self.p.searching {
                     let rect = ui.available_rect_before_wrap();
-                    let (title, desc) = if !self.entries.is_empty() {
+                    let (title, desc) = if !self.p.entries.is_empty() {
                         ("No matches", "")
-                    } else if self.in_search {
+                    } else if self.p.in_search {
                         ("Nothing found", "")
                     } else {
                         ("This folder is empty", "Drop files or folders here, or use New.")
@@ -611,7 +688,7 @@ impl App {
             }
 
             let mut sa = ScrollArea::vertical().auto_shrink([false, false]);
-            if let Some(y) = self.scroll_set.take() {
+            if let Some(y) = self.p.scroll_set.take() {
                 sa = sa.vertical_scroll_offset(y);
             }
             let rows_h = ui.available_height();
@@ -620,9 +697,9 @@ impl App {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let pos = ctx.input(|i| i.pointer.hover_pos());
                 for idx in range {
-                    let e = &self.entries[self.view[idx]];
+                    let e = &self.p.entries[self.p.view[idx]];
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-                    let on = self.sel.contains(&e.path);
+                    let on = self.p.sel.contains(&e.path);
                     let drop = self.drop_target.as_deref() == Some(to_abs(&e.path).as_str());
                     if drop {
                         ui.painter().rect(rect.shrink(1.0), 0.0, p.accent, Stroke::new(2.0, p.primary), StrokeKind::Inside);
@@ -638,7 +715,7 @@ impl App {
                         .paint_at(ui, Rect::from_center_size(pos2(ix + 9.0, rect.center().y), Vec2::splat(18.0)));
                     let nw = (size_x - (ix + 28.0) - 12.0).max(40.0);
                     let g = text_galley(ui, &e.name, FontId::proportional(14.0), p.foreground, nw);
-                    if self.in_search {
+                    if self.p.in_search {
                         let sub = text_galley(ui, &format!("/{}", dir_of(&e.path)), FontId::proportional(12.0), p.muted_fg, nw);
                         let total = g.size().y + sub.size().y;
                         ui.painter().galley(pos2(ix + 28.0, rect.center().y - total / 2.0), g.clone(), p.foreground);
@@ -646,13 +723,14 @@ impl App {
                     } else {
                         ui.painter().galley(pos2(ix + 28.0, rect.center().y - g.size().y / 2.0), g.clone(), p.foreground);
                     }
-                    if !e.is_dir {
-                        let s = text_galley(ui, &fmt_size(e.size), FontId::proportional(14.0), p.muted_fg, SIZE_W - 16.0);
+                    if !e.is_dir && size_w > 0.0 {
+                        let s = text_galley(ui, &fmt_size(e.size), FontId::proportional(14.0), p.muted_fg, size_w - 16.0);
                         ui.painter().galley(pos2(when_x - 16.0 - s.size().x, rect.center().y - s.size().y / 2.0), s, p.muted_fg);
                     }
-                    let d = text_galley(ui, &fmt_date(e.modified), FontId::proportional(14.0), p.muted_fg, WHEN_W - 16.0);
-                    ui.painter().galley(pos2(when_x + 8.0, rect.center().y - d.size().y / 2.0), d, p.muted_fg);
-                    self.row_rects.push((e.path.clone(), e.is_dir, rect));
+                    if when_w > 0.0 {
+                        let d = text_galley(ui, &fmt_date(e.modified), FontId::proportional(14.0), p.muted_fg, when_w - 16.0);
+                        ui.painter().galley(pos2(when_x + 8.0, rect.center().y - d.size().y / 2.0), d, p.muted_fg);
+                    }
                 }
             });
             Some((out.inner_rect, out.state.clamped_offset().y, name_x))
@@ -670,12 +748,12 @@ impl App {
         let mut hit = inner;
         hit.max.x -= 14.0; // leave the scrollbar alone
         let r = ui.interact(hit, Id::unique("table_hit"), Sense::click_and_drag());
-        let n = self.view.len();
+        let n = self.p.view.len();
         let row_at = |pos: Pos2| -> Option<usize> {
             let i = ((pos.y - inner.top() + off) / ROW_H).floor();
             (i >= 0.0 && (i as usize) < n && inner.contains(pos)).then_some(i as usize)
         };
-        let path_at = |s: &App, i: usize| s.entries[s.view[i]].path.clone();
+        let path_at = |s: &App, i: usize| s.p.entries[s.p.view[i]].path.clone();
         let mods = ctx.input(|i| i.modifiers);
 
         if (r.clicked() || r.secondary_clicked())
@@ -685,39 +763,39 @@ impl App {
                 Some(i) => {
                     let path = path_at(self, i);
                     if r.secondary_clicked() {
-                        if !self.sel.contains(&path) {
-                            self.sel = [path.clone()].into();
-                            self.anchor = Some(path);
+                        if !self.p.sel.contains(&path) {
+                            self.p.sel = [path.clone()].into();
+                            self.p.anchor = Some(path);
                         }
                     } else if pos.x - inner.left() < CHECK_W {
-                        if !self.sel.remove(&path) {
-                            self.sel.insert(path.clone());
+                        if !self.p.sel.remove(&path) {
+                            self.p.sel.insert(path.clone());
                         }
-                        self.anchor = Some(path);
-                    } else if mods.shift && self.anchor.is_some() {
-                        let a = self.view.iter().position(|&k| Some(&self.entries[k].path) == self.anchor.as_ref());
+                        self.p.anchor = Some(path);
+                    } else if mods.shift && self.p.anchor.is_some() {
+                        let a = self.p.view.iter().position(|&k| Some(&self.p.entries[k].path) == self.p.anchor.as_ref());
                         if let Some(a) = a {
                             let (lo, hi) = (a.min(i), a.max(i));
-                            self.sel = (lo..=hi).map(|k| path_at(self, k)).collect();
+                            self.p.sel = (lo..=hi).map(|k| path_at(self, k)).collect();
                         }
                     } else if mods.command {
-                        if !self.sel.remove(&path) {
-                            self.sel.insert(path.clone());
+                        if !self.p.sel.remove(&path) {
+                            self.p.sel.insert(path.clone());
                         }
-                        self.anchor = Some(path);
+                        self.p.anchor = Some(path);
                     } else {
-                        self.sel = [path.clone()].into();
-                        self.anchor = Some(path);
+                        self.p.sel = [path.clone()].into();
+                        self.p.anchor = Some(path);
                     }
                 }
-                None if r.secondary_clicked() || !mods.command => self.sel.clear(),
+                None if r.secondary_clicked() || !mods.command => self.p.sel.clear(),
                 None => {}
             }
         }
         if r.double_clicked()
             && let Some(i) = r.interact_pointer_pos().and_then(row_at)
         {
-            let e = self.entries[self.view[i]].clone();
+            let e = self.p.entries[self.p.view[i]].clone();
             self.open_entry(e);
             return;
         }
@@ -726,16 +804,16 @@ impl App {
             && let Some(o) = ctx.input(|i| i.pointer.press_origin())
         {
             let on_name = row_at(o).is_some_and(|i| {
-                let e = &self.entries[self.view[i]];
+                let e = &self.p.entries[self.p.view[i]];
                 let tw = ui.painter().layout_no_wrap(e.name.clone(), FontId::proportional(14.0), p.foreground).size().x;
                 o.x >= name_x && o.x <= name_x + 8.0 + 28.0 + tw
             });
             if on_name && !mods.command && !mods.shift {
                 let i = row_at(o).unwrap();
                 let path = path_at(self, i);
-                if !self.sel.contains(&path) {
-                    self.sel = [path.clone()].into();
-                    self.anchor = Some(path);
+                if !self.p.sel.contains(&path) {
+                    self.p.sel = [path.clone()].into();
+                    self.p.anchor = Some(path);
                 }
                 self.drag = Some(Drag { kind: DragKind::Move });
             } else if !on_name {
@@ -743,7 +821,7 @@ impl App {
                     kind: DragKind::Box {
                         start: o,
                         start_scroll: off,
-                        base: if mods.command { self.sel.clone() } else { Default::default() },
+                        base: if mods.command { self.p.sel.clone() } else { Default::default() },
                     },
                 });
             }
@@ -760,23 +838,18 @@ impl App {
                 DragKind::Move => {
                     let target = self.crumb_rects.iter().find(|(_, rc)| rc.contains(pos)).map(|(path, _)| path.clone()).or_else(|| {
                         row_at(pos)
-                            .filter(|&i| self.entries[self.view[i]].is_dir && !self.sel.contains(&path_at(self, i)))
+                            .filter(|&i| self.p.entries[self.p.view[i]].is_dir && !self.p.sel.contains(&path_at(self, i)))
                             .map(|i| to_abs(&path_at(self, i)))
                     });
                     self.drop_target = target;
-                    let label = plural(self.sel.len(), "item");
-                    let g = ui.painter().layout_no_wrap(label, FontId::new(12.0, crate::theme::semibold()), p.primary_fg);
-                    let rc = Rect::from_min_size(pos + vec2(14.0, 14.0), g.size() + vec2(20.0, 10.0));
-                    let lp = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("ghost")));
-                    lp.rect_filled(rc, 6.0, p.primary);
-                    lp.galley(rc.min + vec2(10.0, 5.0), g, p.primary_fg);
+                    self.drag_ghost(&ctx, pos);
                 }
                 DragKind::Box { start, start_scroll, base } => {
                     // autoscroll near the edges, keeping the start point glued to the content
                     if pos.y < inner.top() + 40.0 {
-                        self.scroll_set = Some((off - 14.0).max(0.0));
+                        self.p.scroll_set = Some((off - 14.0).max(0.0));
                     } else if pos.y > inner.bottom() - 40.0 {
-                        self.scroll_set = Some(off + 14.0);
+                        self.p.scroll_set = Some(off + 14.0);
                     }
                     let y0 = start.y - inner.top() + start_scroll;
                     let y1 = pos.y - inner.top() + off;
@@ -788,7 +861,7 @@ impl App {
                             sel.insert(path_at(self, k));
                         }
                     }
-                    self.sel = sel;
+                    self.p.sel = sel;
                     let rc = Rect::from_two_pos(pos2(start.x, inner.top() + y0 - off), pos);
                     let lp = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("marquee")));
                     lp.rect(rc, 0.0, p.primary.gamma_multiply(0.14), Stroke::new(1.0, p.primary), StrokeKind::Inside);
@@ -796,17 +869,23 @@ impl App {
             }
         }
         if r.drag_stopped() {
-            if let Some(Drag { kind: DragKind::Move }) = self.drag.take()
-                && let Some(t) = self.drop_target.take()
+            if matches!(self.drag, Some(Drag { kind: DragKind::Move }))
+                && let Some(pos) = ctx.input(|i| i.pointer.latest_pos())
             {
-                self.move_to(&t);
+                self.finish_move(pos);
             }
+            self.drag = None;
             self.drop_target = None;
         }
 
         // right-click menu
-        egui::Popup::context_menu(&r).show(|ui| {
-            let (one, any) = (self.sel.len() == 1, !self.sel.is_empty());
+        self.ctx_menu(&r, acts);
+    }
+
+    pub(crate) fn ctx_menu(&mut self, r: &egui::Response, acts: &mut Vec<Act>) {
+        let p = self.palette;
+        egui::Popup::context_menu(r).show(|ui| {
+            let (one, any) = (self.p.sel.len() == 1, !self.p.sel.is_empty());
             if menu_item(ui, &p, "eye", "Open", "", one, false) {
                 let e = self.selected().remove(0);
                 self.open_entry(e);
@@ -833,6 +912,31 @@ impl App {
         });
     }
 
+    pub(crate) fn drag_ghost(&self, ctx: &egui::Context, pos: Pos2) {
+        let p = self.palette;
+        let copy = self.pane_rects.iter().position(|r| r.contains(pos)).is_some_and(|j| j != self.active);
+        let label = format!("{} {}", if copy { "Copy" } else { "Move" }, plural(self.p.sel.len(), "item"));
+        let lp = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("ghost")));
+        let g = lp.layout_no_wrap(label, FontId::new(12.0, crate::theme::semibold()), p.primary_fg);
+        let rc = Rect::from_min_size(pos + vec2(14.0, 14.0), g.size() + vec2(20.0, 10.0));
+        lp.rect_filled(rc, 6.0, p.primary);
+        lp.galley(rc.min + vec2(10.0, 5.0), g, p.primary_fg);
+    }
+
+    /// Drag released at `pos`: onto another panel copies there, onto a folder or breadcrumb moves inside this storage.
+    pub(crate) fn finish_move(&mut self, pos: Pos2) {
+        let target = self.drop_target.take();
+        self.drag = None;
+        match self.pane_rects.iter().position(|r| r.contains(pos)) {
+            Some(j) if j != self.active => self.copy_to_pane(j),
+            _ => {
+                if let Some(t) = target {
+                    self.move_to(&t);
+                }
+            }
+        }
+    }
+
     /// Files dropped from the OS file manager (files and folders) upload into the current folder.
     pub fn drop_overlay(&mut self, ctx: &egui::Context) {
         let p = self.palette;
@@ -844,11 +948,14 @@ impl App {
             lp.rect_filled(rc, 12.0, p.background.gamma_multiply(0.85));
             let pts = [rc.left_top(), rc.right_top(), rc.right_bottom(), rc.left_bottom(), rc.left_top()];
             lp.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, p.primary), 10.0, 6.0));
-            let text = if self.cur.is_some() { "Drop files or folders to upload here" } else { "Open a storage first" };
+            let text = if self.p.cur.is_some() { "Drop files or folders to upload here" } else { "Open a storage first" };
             lp.text(rc.center(), Align2::CENTER_CENTER, text, FontId::new(16.0, crate::theme::semibold()), p.foreground);
         }
         if !dropped.is_empty() {
-            match &self.cur {
+            if let Some(j) = ctx.input(|i| i.pointer.latest_pos()).and_then(|pos| self.pane_rects.iter().position(|r| r.contains(pos))) {
+                self.set_active(j);
+            }
+            match &self.p.cur {
                 Some(c) => {
                     let dest = c.path.clone();
                     self.start_upload(dropped, dest);

@@ -47,6 +47,10 @@ icons!(
     "dashboard",
     "cloud-server",
     "eye",
+    "sliders",
+    "columns",
+    "layout-grid",
+    "list",
 );
 
 pub fn icon(name: &str, size: f32, color: Color32) -> Image<'static> {

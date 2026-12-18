@@ -51,6 +51,19 @@ pub fn load() -> Result<Vec<Conn>, String> {
     }
 }
 
+fn settings_file() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("ztorage").join("settings.json"))
+}
+pub fn load_settings<T: serde::de::DeserializeOwned + Default>() -> T {
+    // ponytail: generic only to keep core free of UI types
+    settings_file().and_then(|f| fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+pub fn save_settings<T: Serialize>(s: &T) {
+    if let Some(f) = settings_file() {
+        let _ = fs::write(f, serde_json::to_string_pretty(s).unwrap());
+    }
+}
+
 pub fn save(c: &[Conn]) -> Result<(), String> {
     fs::write(db()?, serde_json::to_string_pretty(c).unwrap()).map_err(|e| e.to_string())
 }
@@ -68,8 +81,6 @@ pub fn conn_op(id: &str) -> Result<(Operator, String), String> {
 pub fn operator(scheme: &str, opts: Opts) -> Result<Operator, String> {
     Operator::via_iter(scheme, opts).map_err(|e| e.to_string())
 }
-
-pub static LIST_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub fn dir_of(path: &str) -> String {
     let t = path.trim_matches('/');
@@ -401,22 +412,15 @@ pub async fn move_core(op: &Operator, scheme: &str, from: &str, to: &str, is_dir
 
 // ---- operations the UI calls --------------------------------------------------------------------------------------
 
-/// Starts a new list/search run and returns its id; any older run notices the bump and stops.
-pub fn begin_list() -> u64 {
-    LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1
-}
-pub fn list_live(me: u64) -> bool {
-    LIST_GEN.load(Ordering::SeqCst) == me
+/// A list/search run is live while its panel's counter still equals the id it started with.
+pub fn list_live(g: &AtomicU64, me: u64) -> bool {
+    g.load(Ordering::SeqCst) == me
 }
 pub fn begin_transfer() -> u64 {
     XFER_GEN.fetch_add(1, Ordering::SeqCst) + 1
 }
 pub fn transfer_live(me: u64) -> bool {
     XFER_GEN.load(Ordering::SeqCst) == me
-}
-/// Stop button / navigating away.
-pub fn cancel_list() {
-    LIST_GEN.fetch_add(1, Ordering::SeqCst);
 }
 pub fn cancel_transfer() {
     XFER_GEN.fetch_add(1, Ordering::SeqCst);
