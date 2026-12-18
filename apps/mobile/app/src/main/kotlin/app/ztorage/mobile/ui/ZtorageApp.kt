@@ -91,6 +91,7 @@ import app.ztorage.mobile.ui.components.liquid.LiquidBottomTabs
 import app.ztorage.mobile.ui.components.liquid.LiquidButton
 import app.ztorage.mobile.ui.components.liquid.LiquidTab
 import app.ztorage.mobile.ui.components.springClick
+import app.ztorage.mobile.ui.components.MenuFocus
 import app.ztorage.mobile.ui.screens.AddConnectionDialog
 import app.ztorage.mobile.ui.screens.CloudScreen
 import app.ztorage.mobile.ui.screens.DetailSheet
@@ -152,6 +153,7 @@ private fun ZtorageMain() {
     var addConn by rememberSaveable { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf<List<MenuItem>?>(null) }
+    LaunchedEffect(menu) { if (menu == null) MenuFocus.path = null }
     var nameReq by remember { mutableStateOf<NameReq?>(null) }
     var yesNo by remember { mutableStateOf<YesNoReq?>(null) }
     var abar by remember { mutableStateOf<ActionBar?>(null) }
@@ -189,7 +191,7 @@ private fun ZtorageMain() {
             override fun openFolder(sourceId: String, path: String) = push('F', sourceId, path)
             override fun openSearch(sourceId: String, path: String) = push('S', sourceId, path)
             override fun showDetail(sourceId: String, path: String) = detailVm.open(sourceId, path)
-            override fun showMenu(items: List<MenuItem>) { menu = items }
+            override fun showMenu(items: List<MenuItem>, target: String?) { MenuFocus.path = target; menu = items }
             override fun askName(title: String, hint: String, initial: String, confirm: String, onDone: (String) -> Unit) { nameReq = NameReq(title, hint, initial, confirm, onDone) }
             override fun confirm(title: String, message: String, confirm: String, destructive: Boolean, onYes: () -> Unit) { yesNo = YesNoReq(title, message, confirm, destructive, onYes) }
             override fun setActionBar(bar: ActionBar?) { abar = bar }

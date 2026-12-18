@@ -5,6 +5,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -28,6 +31,9 @@ import app.ztorage.mobile.R
 import app.ztorage.mobile.data.FileItem
 import app.ztorage.mobile.ui.theme.FolderBlue
 
+/** Path of the item whose menu is open (long-press or three dots); its row/card stays highlighted until the menu closes. */
+object MenuFocus { var path by mutableStateOf<String?>(null) }
+
 /** Check badge that springs in when [selected]. */
 @Composable
 fun SelectBadge(selected: Boolean, modifier: Modifier = Modifier) {
@@ -46,11 +52,14 @@ fun Selectable(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     badge: Alignment = Alignment.TopEnd,
+    path: String? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val scale by animateFloatAsState(if (selected) 0.95f else 1f, Motion.press, label = "sel")
-    val tint by animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha = if (selected) 0.14f else 0f), spring(stiffness = Spring.StiffnessMediumLow), label = "tint")
-    Box(modifier.springClick(onClick, onLongClick).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(16.dp)).background(tint)) {
+    val focused = path != null && path == MenuFocus.path
+    val scale by animateFloatAsState(if (selected || focused) 0.95f else 1f, Motion.press, label = "sel")
+    val tint by animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha = if (selected) 0.14f else if (focused) 0.2f else 0f), spring(stiffness = Spring.StiffnessMediumLow), label = "tint")
+    val ring by animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha = if (focused) 0.9f else 0f), spring(stiffness = Spring.StiffnessMediumLow), label = "ring")
+    Box(modifier.springClick(onClick, onLongClick).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(16.dp)).background(tint).border(2.dp, ring, RoundedCornerShape(16.dp))) {
         content()
         SelectBadge(selected, Modifier.align(badge).padding(6.dp))
     }
@@ -67,7 +76,7 @@ fun FileRow(
     onLongClick: () -> Unit = {},
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    Selectable(selected, modifier.fillMaxWidth().padding(horizontal = 12.dp), onClick, onLongClick, Alignment.CenterEnd) {
+    Selectable(selected, modifier.fillMaxWidth().padding(horizontal = 12.dp), onClick, onLongClick, Alignment.CenterEnd, item.path) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (item.isDir) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { ZIcon(R.drawable.ic_folder, tint = FolderBlue, size = 26.dp) }
             else FileTile(item)

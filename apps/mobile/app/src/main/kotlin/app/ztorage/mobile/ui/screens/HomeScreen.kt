@@ -108,7 +108,7 @@ fun HomeScreen(contentPadding: PaddingValues, host: ShellActions) {
                 item {
                     Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         data.folders.forEach { f ->
-                            Box(Modifier.weight(1f).springClick({ host.openFolder(LOCAL_ID, f.path) }, { host.showMenu(fileMenu(ctx, host, repo, f)) }).clip(RoundedCornerShape(14.dp))) {
+                            Box(Modifier.weight(1f).springClick({ host.openFolder(LOCAL_ID, f.path) }, { host.showMenu(fileMenu(ctx, host, repo, f), f.path) }).clip(RoundedCornerShape(14.dp))) {
                                 FolderCard(f.name, f.subtitle(), papers = minOf(3, f.childCount))
                             }
                         }
@@ -119,8 +119,8 @@ fun HomeScreen(contentPadding: PaddingValues, host: ShellActions) {
             if (data.recent.isNotEmpty()) {
                 item { SectionHeader("Recently Modified", seeAll) }
                 items(data.recent, key = { it.path }) { f ->
-                    FileRow(f, f.subtitle(), Modifier.animateItem(placementSpec = Motion.place), onClick = { host.openFile(LOCAL_ID, f.path) }, onLongClick = { host.showMenu(fileMenu(ctx, host, repo, f)) }) {
-                        Box(Modifier.size(36.dp).springClick({ host.showMenu(fileMenu(ctx, host, repo, f)) }).clip(CircleShape), contentAlignment = Alignment.Center) {
+                    FileRow(f, f.subtitle(), Modifier.animateItem(placementSpec = Motion.place), onClick = { host.openFile(LOCAL_ID, f.path) }, onLongClick = { host.showMenu(fileMenu(ctx, host, repo, f), f.path) }) {
+                        Box(Modifier.size(36.dp).springClick({ host.showMenu(fileMenu(ctx, host, repo, f), f.path) }).clip(CircleShape), contentAlignment = Alignment.Center) {
                             ZIcon(R.drawable.ic_more_horizontal, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }

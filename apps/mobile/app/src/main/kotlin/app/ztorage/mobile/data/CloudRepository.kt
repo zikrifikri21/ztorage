@@ -3,9 +3,9 @@ package app.ztorage.mobile.data
 import java.io.File
 import uniffi.ztorage_ffi.Storage
 
-/** One S3-compatible bucket (AWS S3, DigitalOcean Spaces, MinIO, R2...) through the engine's "s3" scheme. */
+/** One S3-compatible bucket (AWS S3, DigitalOcean Spaces, MinIO, R2...) through the engine's "s3" scheme, or a Google Drive account through "gdrive". */
 class CloudRepository(conn: Connection, creds: Credentials) : EngineRepository(
-    Source(conn.id, conn.name, false), Storage("s3", conn.options(creds)), null,
+    Source(conn.id, conn.name, false), Storage(conn.scheme, conn.options(creds)), null,
 ) {
     private val cacheDir = File(Transfers.tmp, "cloud-" + conn.id)
 

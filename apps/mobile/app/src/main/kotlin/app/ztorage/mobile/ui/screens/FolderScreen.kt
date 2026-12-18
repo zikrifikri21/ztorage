@@ -174,9 +174,9 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
     fun tap(f: FileItem) { if (picking) vm.toggle(f.path) else if (repo != null) openItem(host, repo, f) }
     fun hold(f: FileItem) {
         if (picking || !f.isDir) vm.toggle(f.path)
-        else if (repo != null) host.showMenu(fileMenu(ctx, host, repo, f, onSelect = { vm.toggle(f.path) }))
+        else if (repo != null) host.showMenu(fileMenu(ctx, host, repo, f, onSelect = { vm.toggle(f.path) }), f.path)
     }
-    fun more(f: FileItem) { if (repo != null) host.showMenu(fileMenu(ctx, host, repo, f, onSelect = { vm.toggle(f.path) })) }
+    fun more(f: FileItem) { if (repo != null) host.showMenu(fileMenu(ctx, host, repo, f, onSelect = { vm.toggle(f.path) }), f.path) }
 
     val bottom = contentPadding.calculateBottomPadding() + if (picking || clip != null) 84.dp else 0.dp
     val top = contentPadding.calculateTopPadding()
@@ -196,7 +196,7 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
                     Text(l.name, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${l.folders.size} ${if (l.folders.size == 1) "Folder" else "Folders"} • ${l.files.size} ${if (l.files.size == 1) "File" else "Files"}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                SortRow(ui, grid, vm, host::showMenu, Modifier.padding(horizontal = hp, vertical = 14.dp))
+                SortRow(ui, grid, vm, { host.showMenu(it) }, Modifier.padding(horizontal = hp, vertical = 14.dp))
             }
         }
         val empty: @Composable () -> Unit = {
@@ -220,7 +220,7 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
                     item(span = { GridItemSpan(maxLineSpan) }) { header() }
                     item(span = { GridItemSpan(maxLineSpan) }) { empty() }
                     items(l.folders, key = { it.path }) { f ->
-                        Selectable(f.path in sel, Modifier.animateItem(placementSpec = Motion.place), { tap(f) }, { hold(f) }) {
+                        Selectable(f.path in sel, Modifier.animateItem(placementSpec = Motion.place), { tap(f) }, { hold(f) }, path = f.path) {
                             Column(Modifier.padding(4.dp)) {
                                 FolderCard("", "", papers = minOf(3, f.childCount), compact = true)
                                 Text(f.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
@@ -229,7 +229,7 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
                         }
                     }
                     items(l.files, key = { it.path }) { f ->
-                        Selectable(f.path in sel, Modifier.animateItem(placementSpec = Motion.place), { tap(f) }, { hold(f) }) {
+                        Selectable(f.path in sel, Modifier.animateItem(placementSpec = Motion.place), { tap(f) }, { hold(f) }, path = f.path) {
                             Column(Modifier.padding(4.dp)) {
                                 Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(extColor(f.extension).copy(alpha = 0.10f)), contentAlignment = Alignment.Center) { FileTile(f, size = 52.dp) }
                                 Text(f.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))

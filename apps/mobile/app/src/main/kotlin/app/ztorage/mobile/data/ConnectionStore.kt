@@ -20,7 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.ztorage_ffi.Storage
 
-enum class ConnectionKind { S3, DigitalOcean, CustomS3 }
+enum class ConnectionKind { S3, DigitalOcean, CustomS3, Google }
 
 /** A saved S3-compatible bucket. [endpoint] may be blank for AWS S3 and is derived for DigitalOcean Spaces. */
 data class Connection(
@@ -32,9 +32,15 @@ data class Connection(
     val id: String = UUID.randomUUID().toString(),
 )
 
-data class Credentials(val accessKey: String, val secretKey: String)
+/** S3: access/secret key. Google Drive: [accessKey]=OAuth client id, [secretKey]=client secret, [extra]=refresh token. */
+data class Credentials(val accessKey: String, val secretKey: String, val extra: String = "")
 
-internal fun Connection.options(c: Credentials): Map<String, String> = buildMap {
+/** The OpenDAL service this connection talks to. */
+internal val Connection.scheme get() = if (kind == ConnectionKind.Google) "gdrive" else "s3"
+
+internal fun Connection.options(c: Credentials): Map<String, String> = if (kind == ConnectionKind.Google)
+    mapOf("client_id" to c.accessKey, "client_secret" to c.secretKey, "refresh_token" to c.extra)
+else buildMap {
     put("bucket", bucket.trim())
     put("region", region.trim().ifEmpty { "us-east-1" })
     put("access_key_id", c.accessKey.trim())
@@ -81,6 +87,15 @@ object ConnectionStore {
         _connections.value = runCatching { read().map { it.first } }.getOrDefault(emptyList())
     }
 
+    /** The Google OAuth client the user entered once, reused for every Google account. */
+    fun googleApp(): Pair<String, String>? = runCatching {
+        val o = JSONObject(SecretBox.open(sp!!.getString("gapp", null)!!)); o.getString("id") to o.getString("secret")
+    }.getOrNull()
+
+    fun saveGoogleApp(id: String, secret: String) {
+        sp?.edit()?.putString("gapp", SecretBox.seal(JSONObject().put("id", id).put("secret", secret).toString()))?.apply()
+    }
+
     fun get(id: String) = _connections.value.firstOrNull { it.id == id }
 
     /** Decrypted keys, or null if missing/unreadable (e.g. the Keystore key was wiped). */
@@ -92,7 +107,7 @@ object ConnectionStore {
             runCatching {
                 Connection(o.getString("name"), ConnectionKind.valueOf(o.getString("kind")), o.getString("endpoint"),
                     o.getString("region"), o.getString("bucket"), o.getString("id")) to
-                    Credentials(SecretBox.open(o.getString("ak")), SecretBox.open(o.getString("sk")))
+                    Credentials(SecretBox.open(o.getString("ak")), SecretBox.open(o.getString("sk")), o.optString("ex").takeIf { it.isNotEmpty() }?.let { SecretBox.open(it) } ?: "")
             }.getOrNull()
         }
     }
@@ -101,7 +116,7 @@ object ConnectionStore {
         val arr = JSONArray()
         list.forEach { (c, k) ->
             arr.put(JSONObject().put("id", c.id).put("name", c.name).put("kind", c.kind.name).put("endpoint", c.endpoint)
-                .put("region", c.region).put("bucket", c.bucket).put("ak", SecretBox.seal(k.accessKey)).put("sk", SecretBox.seal(k.secretKey)))
+                .put("region", c.region).put("bucket", c.bucket).put("ak", SecretBox.seal(k.accessKey)).put("sk", SecretBox.seal(k.secretKey)).put("ex", if (k.extra.isEmpty()) "" else SecretBox.seal(k.extra)))
         }
         sp!!.edit().putString("list", arr.toString()).apply()
         _connections.value = list.map { it.first }
@@ -109,13 +124,14 @@ object ConnectionStore {
 
     /** Verifies the credentials by listing the bucket root (like the desktop's add_connection). Null = OK, else a readable error. */
     suspend fun test(c: Connection, creds: Credentials): String? = withContext(Dispatchers.IO) {
-        when {
+        if (c.kind == ConnectionKind.Google) { if (creds.extra.isBlank()) return@withContext "Sign in with Google first" }
+        else when {
             c.bucket.isBlank() -> return@withContext "Enter the bucket name"
             creds.accessKey.isBlank() || creds.secretKey.isBlank() -> return@withContext "Enter the access key and secret key"
             c.kind != ConnectionKind.S3 && c.region.isBlank() && c.endpoint.isBlank() -> return@withContext "Enter the region or endpoint"
         }
         try {
-            withTimeout(20_000) { Storage("s3", c.options(creds)).list("") }
+            withTimeout(20_000) { Storage(c.scheme, c.options(creds)).list("") }
             null
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             "Could not connect: timed out"

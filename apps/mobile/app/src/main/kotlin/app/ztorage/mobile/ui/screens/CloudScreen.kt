@@ -28,6 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import app.ztorage.mobile.data.GoogleAuth
+import kotlinx.coroutines.Job
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.ztorage.mobile.R
@@ -55,7 +58,7 @@ fun CloudScreen(contentPadding: PaddingValues, host: ShellActions, onAdd: () -> 
         Column(Modifier.fillMaxSize().padding(contentPadding).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             ZIcon(R.drawable.ic_cloud, size = 56.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("No cloud connections", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp))
-            Text("Connect an S3, DigitalOcean Spaces or other S3-compatible bucket to browse and move files.", textAlign = TextAlign.Center,
+            Text("Connect Google Drive, an S3 or DigitalOcean Spaces bucket, or another S3-compatible service to browse and move files.", textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
             AddPill(onAdd, Modifier.padding(top = 24.dp))
         }
@@ -85,7 +88,7 @@ fun CloudScreen(contentPadding: PaddingValues, host: ShellActions, onAdd: () -> 
     }
 }
 
-private fun kindLabel(k: ConnectionKind) = when (k) { ConnectionKind.S3 -> "Amazon S3"; ConnectionKind.DigitalOcean -> "DigitalOcean"; ConnectionKind.CustomS3 -> "S3 compatible" }
+private fun kindLabel(k: ConnectionKind) = when (k) { ConnectionKind.S3 -> "Amazon S3"; ConnectionKind.DigitalOcean -> "DigitalOcean"; ConnectionKind.CustomS3 -> "S3 compatible"; ConnectionKind.Google -> "Google Drive" }
 
 @Composable
 private fun AddPill(onClick: () -> Unit, modifier: Modifier = Modifier) =
@@ -98,7 +101,7 @@ private fun AddPill(onClick: () -> Unit, modifier: Modifier = Modifier) =
 @Composable
 fun AddConnectionDialog(backdrop: Backdrop, onDismiss: () -> Unit, onSaved: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var kind by remember { mutableStateOf(ConnectionKind.S3) }
+    var kind by remember { mutableStateOf(ConnectionKind.Google) }
     var name by remember { mutableStateOf("") }
     var endpoint by remember { mutableStateOf("") }
     var region by remember { mutableStateOf("") }
@@ -108,28 +111,49 @@ fun AddConnectionDialog(backdrop: Backdrop, onDismiss: () -> Unit, onSaved: () -
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
+    val ctx = LocalContext.current
+    val saved = remember { ConnectionStore.googleApp() }
+    var job by remember { mutableStateOf<Job?>(null) }
+    val google = kind == ConnectionKind.Google
     val save = {
         if (!busy) {
             busy = true; error = null
-            scope.launch {
+            job = scope.launch {
                 val conn = Connection(name.trim(), kind, if (kind == ConnectionKind.CustomS3) endpoint else "", region, bucket)
-                error = ConnectionStore.add(conn, Credentials(access, secret))
+                if (google) {
+                    val (id, sec) = saved ?: (access.trim() to secret.trim())
+                    error = if (id.isEmpty() || sec.isEmpty()) "Enter the client ID and client secret of your Google OAuth client (type: Desktop app)."
+                    else try {
+                        val t = GoogleAuth.signIn(ctx, id, sec)
+                        ConnectionStore.add(Connection(name.trim().ifEmpty { t.email }, kind, "", "", ""), Credentials(id, sec, t.refreshToken))
+                            ?: run { ConnectionStore.saveGoogleApp(id, sec); null }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { e.message ?: "Sign-in failed" }
+                } else error = ConnectionStore.add(conn, Credentials(access, secret))
                 busy = false
                 if (error == null) onSaved()
             }
         }
     }
-    GlassDialogFrame(backdrop, { if (!busy) onDismiss() }) {
+    GlassDialogFrame(backdrop, { job?.cancel(); onDismiss() }) {
         Text("Add connection", style = MaterialTheme.typography.titleLarge)
-        Segmented(listOf(ConnectionKind.S3 to "S3", ConnectionKind.DigitalOcean to "Spaces", ConnectionKind.CustomS3 to "Custom"), kind, { kind = it }, Modifier.padding(top = 16.dp))
+        Segmented(listOf(ConnectionKind.Google to "Drive", ConnectionKind.S3 to "S3", ConnectionKind.DigitalOcean to "Spaces", ConnectionKind.CustomS3 to "Custom"), kind, { kind = it }, Modifier.padding(top = 16.dp))
         val gap = Modifier.padding(top = 10.dp)
-        GlassField(name, { name = it }, "Name", Modifier.padding(top = 14.dp), focus = focus, last = false)
-        if (kind == ConnectionKind.CustomS3) GlassField(endpoint, { endpoint = it }, "Endpoint (https://...)", gap, last = false)
-        GlassField(region, { region = it }, if (kind == ConnectionKind.DigitalOcean) "Region (e.g. nyc3)" else "Region (e.g. us-east-1)", gap, last = false)
-        GlassField(bucket, { bucket = it }, "Bucket", gap, last = false)
-        GlassField(access, { access = it }, "Access key", gap, last = false)
-        GlassField(secret, { secret = it }, "Secret key", gap, password = true, onDone = save)
+        GlassField(name, { name = it }, if (google) "Name (defaults to the account's email)" else "Name", Modifier.padding(top = 14.dp), focus = focus, last = !google || saved != null)
+        if (google) {
+            if (saved != null) Text("Using your saved Google OAuth client. You pick the account in the browser.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = gap.padding(top = 4.dp))
+            else {
+                GlassField(access, { access = it }, "OAuth client ID", gap, last = false)
+                GlassField(secret, { secret = it }, "OAuth client secret", gap, password = true, onDone = save)
+                Text("Create an OAuth client of type \"Desktop app\" in Google Cloud Console and enable the Drive API. It is saved once on this phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = gap)
+            }
+        } else {
+            if (kind == ConnectionKind.CustomS3) GlassField(endpoint, { endpoint = it }, "Endpoint (https://...)", gap, last = false)
+            GlassField(region, { region = it }, if (kind == ConnectionKind.DigitalOcean) "Region (e.g. nyc3)" else "Region (e.g. us-east-1)", gap, last = false)
+            GlassField(bucket, { bucket = it }, "Bucket", gap, last = false)
+            GlassField(access, { access = it }, "Access key", gap, last = false)
+            GlassField(secret, { secret = it }, "Secret key", gap, password = true, onDone = save)
+        }
         error?.let { Text(it, color = Color(0xFFE5484D), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp)) }
-        DialogButtons(if (busy) "Connecting..." else "Test & save", save, { if (!busy) onDismiss() }, enabled = !busy, modifier = Modifier.padding(top = 18.dp))
+        DialogButtons(if (busy) (if (google) "Waiting for Google..." else "Connecting...") else if (google) "Sign in with Google" else "Test & save", save, { job?.cancel(); onDismiss() }, enabled = !busy, modifier = Modifier.padding(top = 18.dp))
     }
 }

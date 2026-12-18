@@ -149,7 +149,7 @@ fun SearchScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
                             items(s.items, key = { it.path }) { f ->
                                 val repo = vm.repo!!
                                 FileRow(f, f.path.substringBeforeLast('/').ifEmpty { "/" }, Modifier.animateItem(fadeInSpec = Motion.fade, placementSpec = Motion.place),
-                                    onClick = { openItem(host, repo, f) }, onLongClick = { host.showMenu(fileMenu(ctx, host, repo, f)) })
+                                    onClick = { openItem(host, repo, f) }, onLongClick = { host.showMenu(fileMenu(ctx, host, repo, f), f.path) })
                             }
                         }
                     }

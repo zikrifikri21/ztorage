@@ -20,8 +20,8 @@ interface ShellActions {
     fun openFile(sourceId: String, path: String)
     fun showDetail(sourceId: String, path: String)
     fun openSearch(sourceId: String, path: String)
-    /** Glass menu under the top-right button. */
-    fun showMenu(items: List<MenuItem>)
+    /** Glass menu under the top-right button. [target] is the path of the item it is for; that row stays highlighted while the menu is open. */
+    fun showMenu(items: List<MenuItem>, target: String? = null)
     /** Glass text-input dialog (rename, new folder, new file). [onDone] gets the trimmed, non-blank text. */
     fun askName(title: String, hint: String, initial: String, confirm: String, onDone: (String) -> Unit)
     /** Glass yes/no dialog; [destructive] colours the confirm button red. */
