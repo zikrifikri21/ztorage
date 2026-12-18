@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -48,13 +49,22 @@ object GoogleAuth {
             ).joinToString("&") { (k, v) -> "$k=${enc(v)}" }
             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             val code = try { waitForCode(server, state) } catch (e: java.net.SocketTimeoutException) { throw Exception("Sign-in timed out. Try again.") }
-            val tok = post(TOKEN, mapOf("code" to code, "client_id" to clientId, "client_secret" to clientSecret, "redirect_uri" to redirect, "grant_type" to "authorization_code", "code_verifier" to verifier))
+            val tok = whenOnline { post(TOKEN, mapOf("code" to code, "client_id" to clientId, "client_secret" to clientSecret, "redirect_uri" to redirect, "grant_type" to "authorization_code", "code_verifier" to verifier)) }
             val access = tok.optString("access_token")
             val refresh = tok.optString("refresh_token")
             if (access.isEmpty() || refresh.isEmpty()) throw Exception("Google refused the sign-in: " + tok.optString("error_description", tok.optString("error", "no refresh token returned")))
-            val info = (URL(USERINFO).openConnection() as HttpURLConnection).run { setRequestProperty("Authorization", "Bearer $access"); JSONObject(inputStream.bufferedReader().readText()) }
+            val info = whenOnline { (URL(USERINFO).openConnection() as HttpURLConnection).run { setRequestProperty("Authorization", "Bearer $access"); JSONObject(inputStream.bufferedReader().readText()) } }
             GoogleToken(info.optString("email", "Google Drive"), refresh)
         }
+    }
+
+    /**
+     * The browser hands the code back while this app is still in the background, where HyperOS/MIUI and battery savers cut its
+     * network (DNS fails). The request never reached Google, so retrying until the user is back in the app is safe.
+     */
+    private suspend fun <T> whenOnline(block: () -> T): T {
+        repeat(90) { try { return block() } catch (_: java.net.UnknownHostException) { delay(1_000) } }
+        return block()
     }
 
     private fun post(url: String, form: Map<String, String>): JSONObject {
