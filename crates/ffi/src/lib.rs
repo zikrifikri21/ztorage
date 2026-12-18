@@ -23,6 +23,19 @@ impl From<String> for ZError {
 }
 type Res<T> = Result<T, ZError>;
 
+/// HTTP transport that trusts the bundled Mozilla roots. reqwest's default verifier (rustls-platform-verifier) must be
+/// initialised through JNI on Android and fails with "Expect rustls-platform-verifier to be initialized" otherwise.
+fn tls_context() -> opendal::OperationContext {
+    use std::sync::OnceLock;
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok());
+        reqwest::Client::builder().tls_certs_only(roots).build().expect("TLS client")
+    });
+    let transport = opendal_http_transport_reqwest::ReqwestTransport::from(client.clone());
+    opendal::OperationContext::new().with_http_transport(opendal::HttpTransporter::new(transport))
+}
+
 #[derive(uniffi::Record)]
 pub struct FfiEntry {
     pub name: String,
@@ -70,7 +83,7 @@ pub struct Storage {
 impl Storage {
     #[uniffi::constructor]
     pub fn new(scheme: String, options: std::collections::HashMap<String, String>) -> Res<Arc<Self>> {
-        Ok(Arc::new(Self { op: core::operator(&scheme, options)?, scheme }))
+        Ok(Arc::new(Self { op: core::operator(&scheme, options)?.with_context(tls_context()), scheme }))
     }
 
     pub async fn list(&self, path: String) -> Res<Vec<FfiEntry>> {

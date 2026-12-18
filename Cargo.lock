@@ -6638,8 +6638,11 @@ name = "ztorage-ffi"
 version = "0.2.1"
 dependencies = [
  "opendal",
+ "opendal-http-transport-reqwest",
+ "reqwest",
  "tokio",
  "uniffi",
+ "webpki-root-certs",
  "ztorage-core",
 ]
 

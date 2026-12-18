@@ -20,6 +20,10 @@ ztorage-core = { path = "../core" }
 opendal = { version = "0.60.0", default-features = false }
 uniffi = { version = "0.33", features = ["tokio", "cli"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
+# Android has no JNI-initialised platform verifier, so TLS uses the bundled Mozilla roots instead
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+opendal-http-transport-reqwest = "0.60.0"
+webpki-root-certs = "1"
 
 [dev-dependencies]
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
