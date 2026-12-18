@@ -1,5 +1,22 @@
 package app.ztorage.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import app.ztorage.mobile.ui.components.glass
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -109,48 +126,61 @@ fun SearchScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
     DisposableEffect(Unit) { host.setImmersive(true); onDispose { host.setImmersive(false) } }
     LaunchedEffect(Unit) { focus.requestFocus() }
 
+    val backdrop = rememberLayerBackdrop()
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val pop by animateFloatAsState(if (shown) 1f else 0.85f, Motion.pop, label = "searchPop")
+    val barTop = contentPadding.calculateTopPadding()
+
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(top = contentPadding.calculateTopPadding())) {
-            // glass-looking field: translucent tinted container, hairline border, leading icon, clear button
-            Row(
-                Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
-                    .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ZIcon(R.drawable.ic_search, tint = muted, size = 20.dp)
-                Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    if (q.isEmpty()) Text("Search files", style = MaterialTheme.typography.bodyLarge, color = muted)
-                    BasicTextField(
-                        q, { vm.query.value = it }, Modifier.fillMaxWidth().focusRequester(focus),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    )
-                }
-                if (q.isNotEmpty()) Box(Modifier.size(24.dp).springClick({ vm.query.value = "" }).clip(CircleShape), contentAlignment = Alignment.Center) {
-                    ZIcon(R.drawable.ic_close, tint = muted, size = 16.dp)
-                }
-            }
-            LazyRow(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(TypeFilter.entries) { f -> Chip(f.label, f == filter) { vm.filter.value = f } }
-            }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (val s = ui) {
-                    SearchUi.Idle -> Hint("Type to search")
-                    SearchUi.Searching -> Hint("Searching…")
-                    is SearchUi.Done -> if (s.items.isEmpty()) Hint("No results") else LazyColumn(
-                        contentPadding = PaddingValues(top = 8.dp, bottom = contentPadding.calculateBottomPadding()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        items(s.items, key = { it.path }) { f ->
-                            val repo = vm.repo!!
-                            FileRow(f, f.path.substringBeforeLast('/').ifEmpty { "/" }, Modifier.animateItem(placementSpec = Motion.place),
-                                onClick = { openItem(host, repo, f) }, onLongClick = { host.showMenu(fileMenu(ctx, host, repo, f)) })
+        Box(Modifier.fillMaxSize()) {
+            // results scroll underneath the glass field and chips, so the glass has real content to refract
+            Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(MaterialTheme.colorScheme.background)) {
+                AnimatedContent(ui, Modifier.fillMaxSize(), label = "results", transitionSpec = {
+                    (fadeIn(Motion.fade) + scaleIn(Motion.pop, initialScale = 0.94f)) togetherWith fadeOut(Motion.fade)
+                }) { s ->
+                    when (s) {
+                        SearchUi.Idle -> Hint("Type to search")
+                        SearchUi.Searching -> Hint("Searching…")
+                        is SearchUi.Done -> if (s.items.isEmpty()) Hint("No results") else LazyColumn(
+                            contentPadding = PaddingValues(top = barTop + 124.dp, bottom = contentPadding.calculateBottomPadding()),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            items(s.items, key = { it.path }) { f ->
+                                val repo = vm.repo!!
+                                FileRow(f, f.path.substringBeforeLast('/').ifEmpty { "/" }, Modifier.animateItem(fadeInSpec = Motion.fade, placementSpec = Motion.place),
+                                    onClick = { openItem(host, repo, f) }, onLongClick = { host.showMenu(fileMenu(ctx, host, repo, f)) })
+                            }
                         }
                     }
+                }
+            }
+            Column(Modifier.padding(top = barTop).graphicsLayer { scaleX = pop; scaleY = pop; alpha = (pop - 0.85f) / 0.15f; transformOrigin = TransformOrigin(0.5f, 0f) }) {
+                val shape = RoundedCornerShape(24.dp)
+                Row(
+                    Modifier.padding(horizontal = 20.dp).fillMaxWidth().glass(backdrop, shape, alpha = 0.6f, blur = 14.dp, lens = false)
+                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)), shape).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ZIcon(R.drawable.ic_search, tint = muted, size = 20.dp)
+                    Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        if (q.isEmpty()) Text("Search files", style = MaterialTheme.typography.bodyLarge, color = muted)
+                        BasicTextField(
+                            q, { vm.query.value = it }, Modifier.fillMaxWidth().focusRequester(focus),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        )
+                    }
+                    AnimatedVisibility(q.isNotEmpty(), enter = scaleIn(Motion.pop) + fadeIn(Motion.fade), exit = scaleOut(Motion.pop) + fadeOut(Motion.fade)) {
+                        Box(Modifier.size(28.dp).springClick({ vm.query.value = "" }).clip(CircleShape), contentAlignment = Alignment.Center) {
+                            ZIcon(R.drawable.ic_close, tint = muted, size = 16.dp)
+                        }
+                    }
+                }
+                LazyRow(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(TypeFilter.entries) { f -> Chip(backdrop, f.label, f == filter) { vm.filter.value = f } }
                 }
             }
         }
@@ -164,8 +194,13 @@ private fun Hint(text: String) =
     }
 
 @Composable
-private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, spring(stiffness = Spring.StiffnessMediumLow), label = "chip")
-    val fg by animateColorAsState(if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, spring(stiffness = Spring.StiffnessMediumLow), label = "chipText")
-    Text(label, style = MaterialTheme.typography.labelMedium, color = fg, modifier = Modifier.springClick(onClick).clip(CircleShape).background(bg).padding(horizontal = 16.dp, vertical = 8.dp))
+private fun Chip(backdrop: Backdrop, label: String, selected: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val tint by animateColorAsState(if (selected) cs.primary else cs.surface, spring(stiffness = Spring.StiffnessMediumLow), label = "chip")
+    val fg by animateColorAsState(if (selected) cs.onPrimary else cs.onSurface, spring(stiffness = Spring.StiffnessMediumLow), label = "chipText")
+    val grow by animateFloatAsState(if (selected) 1.06f else 1f, Motion.pop, label = "chipGrow")
+    Text(label, style = MaterialTheme.typography.labelMedium, color = fg,
+        modifier = Modifier.springClick(onClick).graphicsLayer { scaleX = grow; scaleY = grow }
+            .glass(backdrop, CircleShape, tint, alpha = if (selected) 0.9f else 0.55f, blur = 12.dp, lens = false)
+            .clip(CircleShape).padding(horizontal = 16.dp, vertical = 8.dp))
 }
