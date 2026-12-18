@@ -64,6 +64,11 @@ impl App {
                         for c in row {
                             let label = self.presets.iter().find(|x| x.id == c.kind).map(|x| x.label).unwrap_or("");
                             ui.allocate_ui(vec2(w, 0.0), |ui| {
+                                // The drag area is registered BEFORE the card content so the buttons inside sit on top of it
+                                // (registered after, it swallowed their clicks); it uses last frame's card rect.
+                                let key = ui.scope_id().with(("home_card", &c.id));
+                                let prev: Option<egui::Rect> = ui.data(|d| d.get_temp(key));
+                                let d = prev.map(|r| ui.interact(r, key, Sense::drag()));
                                 let fr = card_frame(&p).inner_margin(Margin::same(20)).show(ui, |ui| {
                                     ui.vertical(|ui| {
                                         ui.set_width(w - 42.0);
@@ -95,9 +100,9 @@ impl App {
                                         });
                                     });
                                 });
-                                // drag the card to split; right-click for the menu (buttons inside keep their own clicks)
-                                let d = ui.interact(fr.response.rect, ui.scope_id().with(("home_card", &c.id)), Sense::drag());
-                                if crate::split::drag_moved(&d) {
+                                ui.data_mut(|d| d.insert_temp(key, fr.response.rect));
+                                // drag the card to split; right-click for the menu
+                                if d.is_some_and(|d| crate::split::drag_moved(&d)) {
                                     self.card_drag.get_or_insert_with(|| c.id.clone());
                                 }
                                 if let Some(pos) = ui.input(|i| {

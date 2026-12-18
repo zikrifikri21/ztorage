@@ -94,9 +94,15 @@ impl App {
         if split {
             let painter = ui.painter();
             for (i, r) in rects.iter().enumerate() {
-                painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+                // one line between neighbours, not a box around each panel (that doubled every shared edge)
+                if r.left() > area.left() + 1.0 {
+                    painter.vline(r.left(), r.y_range(), Stroke::new(1.0, p.border));
+                }
+                if r.top() > area.top() + 1.0 {
+                    painter.hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+                }
                 if i == self.active {
-                    painter.hline(r.x_range(), r.top() + 1.0, Stroke::new(3.0, p.primary));
+                    painter.hline(r.x_range(), r.top() + 1.5, Stroke::new(3.0, p.primary));
                 }
             }
         }

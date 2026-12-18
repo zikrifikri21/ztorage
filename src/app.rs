@@ -186,6 +186,7 @@ pub enum Msg {
     Picked { kind: Pick, paths: Vec<PathBuf> },
     Preview { path: String, res: Result<Vec<u8>, String> },
     External { toast: u64, res: Result<PathBuf, String> },
+    Peek { key: String, n: usize },
 }
 
 #[derive(Clone)]
@@ -398,6 +399,9 @@ pub struct App {
     pub max_cols: usize,
     /// A storage card being dragged out of Overview / the sidebar, and the open right-click menu on a card.
     pub card_drag: Option<String>,
+    /// Folder contents seen by the card view (`conn|path` → 0..=3 entries) and the lookups still running.
+    pub peek: HashMap<String, usize>,
+    pub peeking: HashSet<String>,
     pub card_menu: Option<(String, egui::Pos2)>,
     pub page: Page,
     pub settings: Settings,
@@ -439,6 +443,8 @@ impl App {
             max_cols: 2,
             card_drag: None,
             card_menu: None,
+            peek: HashMap::new(),
+            peeking: HashSet::new(),
             page: Page::Browse,
             settings: core::load_settings(),
             toasts: vec![],
@@ -598,6 +604,7 @@ impl App {
     }
 
     pub fn browse(&mut self, id: &str, path: &str) {
+        self.peek.clear(); // folder contents may have changed
         self.p.run = next_run();
         let me = self.p.run;
         self.p.cur = Some(Cur { id: id.to_string(), path: path.to_string() });
@@ -1109,6 +1116,10 @@ impl App {
                 }
             }
             Msg::Preview { path, res } => self.preview_loaded(&path, res),
+            Msg::Peek { key, n } => {
+                self.peeking.remove(&key);
+                self.peek.insert(key, n);
+            }
             Msg::External { toast, res } => match res {
                 Ok(p) => {
                     self.toasts.retain(|t| t.id != toast);

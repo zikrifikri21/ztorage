@@ -454,6 +454,22 @@ pub async fn read_file(op: &Operator, path: &str, limit: u64) -> Result<Vec<u8>,
     Ok(buf.to_vec())
 }
 
+/// How many entries (up to 3) a folder holds; unknown counts as 3 so a failed look never shows an empty folder.
+pub async fn peek(op: &Operator, path: &str) -> usize {
+    let dir = format!("{}/", path.trim_matches('/'));
+    let Ok(mut l) = op.lister(&dir).await else { return 3 };
+    let mut n = 0;
+    while n < 3 {
+        match l.try_next().await {
+            Ok(Some(e)) if e.path() != dir => n += 1,
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => return 3,
+        }
+    }
+    n
+}
+
 pub async fn make_dir(op: &Operator, path: &str) -> Result<(), String> {
     let d = format!("{}/", path.trim_matches('/'));
     if op.exists(&d).await.map_err(|e| e.to_string())? {

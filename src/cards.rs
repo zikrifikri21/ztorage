@@ -38,14 +38,18 @@ pub struct Look {
     pub lift: f32,
     pub sel: bool,
     pub drop: bool,
+    /// Papers peeking out of a folder: 0 (empty) to 3, from a quick look inside.
+    pub papers: usize,
 }
 
 /// A folder: back panel, three papers that fan out with `t` (0..1, hover), front panel with the name.
 pub fn paint_folder(g: &Painter, r: Rect, l: Look, color: Color32, name: &str, sub: &str, p: &Palette) {
-    let Look { t, lift, sel, drop } = l;
+    let Look { t, lift, sel, drop, papers } = l;
     let (w, h) = (r.width(), r.height());
-    let back = Rect::from_min_max(pos2(r.left(), r.top() + h * 0.09), r.right_bottom());
-    let back_r = CornerRadius { nw: 4, ne: 14, sw: 14, se: 14 };
+    // The back panel stops short of the bottom: the front panel covers its lower part, so no sliver of the back colour
+    // shows around the front's rounded bottom corners.
+    let back = Rect::from_min_max(pos2(r.left(), r.top() + h * 0.09), pos2(r.right(), r.bottom() - 16.0));
+    let back_r = CornerRadius { nw: 4, ne: 14, sw: 0, se: 0 };
     g.rect_filled(
         Rect::from_min_size(pos2(r.left(), back.top() - back.height() * 0.1), vec2(w * 0.4, back.height() * 0.14)),
         CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 },
@@ -57,11 +61,17 @@ pub fn paint_folder(g: &Painter, r: Rect, l: Look, color: Color32, name: &str, s
     let base = pos2(r.left() + w * 0.16 + pw / 2.0, r.top() + h * 0.15 + ph / 2.0);
     let lerp = |a: f32, b: f32| a + (b - a) * t;
     // (dx%, dy_rest%, dy_hover_px, angle_rest°, angle_hover°, dx_hover%)
-    for (dx0, dy0, dx1, dy1, a0, a1) in [
+    for (i, (dx0, dy0, dx1, dy1, a0, a1)) in [
         (-0.08, 0.06 * ph, -0.18, -0.7 * lift, -7.0f32, -13.0f32),
         (0.0, 0.0, 0.0, -lift, 0.0, 0.0),
         (0.10, 0.04 * ph, 0.20, -0.6 * lift, 6.0, 12.0),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if papers < [2, 1, 3][i] {
+            continue; // one paper in the middle, two with the left one, three with the right one
+        }
         let c = base + vec2(lerp(dx0, dx1) * pw, lerp(dy0, dy1));
         let (s, co) = lerp(a0, a1).to_radians().sin_cos();
         let tf = |v: Vec2| c + vec2(v.x * co - v.y * s, v.x * s + v.y * co);
@@ -125,7 +135,7 @@ pub fn paint_sample(ui: &mut Ui, p: &Palette, s: &Settings) {
     let t = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.18);
     let c = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top() + s.lift + 10.0), vec2(w, w * 0.82));
     let color = Color32::from_rgb(s.folder[0], s.folder[1], s.folder[2]);
-    paint_folder(ui.painter(), c, Look { t, lift: s.lift, sel: false, drop: false }, color, "Sample folder", "Hover me", p);
+    paint_folder(ui.painter(), c, Look { t, lift: s.lift, sel: false, drop: false, papers: 3 }, color, "Sample folder", "Hover me", p);
 }
 
 impl App {
@@ -148,6 +158,8 @@ impl App {
         let cols = (((ui.available_width() + gap) / (cw + gap)).floor() as usize).max(1);
         let rows = n.div_ceil(cols);
         let dragging = self.drag.is_some();
+        let conn = self.p.cur.as_ref().map(|c| c.id.clone()).unwrap_or_default();
+        let mut need: Vec<(String, String)> = vec![]; // folders whose contents we haven't peeked at yet
         let mut hits: Vec<(usize, Rect, egui::Response)> = vec![];
         let mut sa = ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(y) = self.p.scroll_set.take() {
@@ -171,16 +183,39 @@ impl App {
                     let sel = self.p.sel.contains(&e.path);
                     if e.is_dir {
                         let drop = self.drop_target.as_deref() == Some(to_abs(&e.path).as_str());
-                        let sub = if self.p.in_search { format!("/{}", dir_of(&e.path)) } else { "Folder".into() };
-                        paint_folder(ui.painter(), r, Look { t, lift, sel, drop }, color, &e.name, &sub, &p);
+                        let key = format!("{conn}|{}", e.path);
+                        let seen = self.peek.get(&key).copied();
+                        if seen.is_none() && !self.peeking.contains(&key) && !need.iter().any(|(k, _)| *k == key) {
+                            need.push((key, e.path.clone()));
+                        }
+                        let sub = if self.p.in_search {
+                            format!("/{}", dir_of(&e.path))
+                        } else if seen == Some(0) {
+                            "Empty".into()
+                        } else {
+                            "Folder".into()
+                        };
+                        paint_folder(ui.painter(), r, Look { t, lift, sel, drop, papers: seen.unwrap_or(0) }, color, &e.name, &sub, &p);
                     } else {
-                        paint_file(ui.painter(), r, Look { t, lift, sel, drop: false }, &e.name, &fmt_size(e.size), &p);
+                        paint_file(ui.painter(), r, Look { t, lift, sel, drop: false, papers: 0 }, &e.name, &fmt_size(e.size), &p);
                     }
                     hits.push((vi, r, resp));
                 }
             }
         });
 
+        if !need.is_empty()
+            && let Ok((op, _)) = self.op_pub(&conn)
+        {
+            for (key, path) in need {
+                self.peeking.insert(key.clone());
+                let (sink, op) = (self.sink(), op.clone());
+                self.rt.spawn(async move {
+                    let n = crate::core::peek(&op, &path).await;
+                    sink.send(Msg::Peek { key, n });
+                });
+            }
+        }
         let mods = ctx.input(|i| i.modifiers);
         let path_at = |s: &App, i: usize| s.p.entries[s.p.view[i]].path.clone();
         for (vi, _, r) in &hits {

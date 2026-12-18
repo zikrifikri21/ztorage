@@ -5,6 +5,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-18
+
+### Fixed
+- Overview: "Browse files" and the delete button only reacted on their border (the drag area swallowed the clicks).
+- Card view: empty folders no longer show papers inside; folders show 0 to 3 papers depending on what they hold, and "Empty" when there is nothing.
+- Card view: no sliver of the back panel around a folder's rounded bottom corners.
+- Split view: shared panel edges are one line instead of two.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
