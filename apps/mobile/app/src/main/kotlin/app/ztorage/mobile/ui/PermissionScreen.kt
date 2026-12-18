@@ -1,5 +1,6 @@
 package app.ztorage.mobile.ui
 
+import app.ztorage.mobile.ui.components.springClick
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -91,7 +92,7 @@ private fun PermissionScreen(onAllow: () -> Unit) {
             )
             Text(
                 "Allow access", color = Color.Black, style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.padding(top = 24.dp).clip(CircleShape).background(Lime).clickable(onClick = onAllow).padding(horizontal = 28.dp, vertical = 14.dp),
+                modifier = Modifier.padding(top = 24.dp).springClick(onAllow).clip(CircleShape).background(Lime).padding(horizontal = 28.dp, vertical = 14.dp),
             )
         }
     }

@@ -18,7 +18,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // ponytail: signed with the debug key so a local release build installs; use a real keystore to publish
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     buildFeatures { compose = true }

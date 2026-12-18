@@ -1,9 +1,19 @@
 package app.ztorage.mobile.ui
 
+import app.ztorage.mobile.ui.components.springClick
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.TransformOrigin
+import app.ztorage.mobile.ui.components.Motion
+import app.ztorage.mobile.ui.components.morphIn
+import app.ztorage.mobile.ui.components.morphOut
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -29,15 +39,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -66,6 +69,10 @@ import app.ztorage.mobile.R
 import app.ztorage.mobile.data.FolderDetail
 import app.ztorage.mobile.data.Repository
 import app.ztorage.mobile.ui.components.GlassButton
+import app.ztorage.mobile.ui.components.GlassMenu
+import app.ztorage.mobile.ui.components.GlassNameDialog
+import app.ztorage.mobile.ui.components.GlassToast
+import app.ztorage.mobile.ui.components.MenuItem
 import app.ztorage.mobile.ui.components.ZIcon
 import app.ztorage.mobile.ui.components.glass
 import app.ztorage.mobile.ui.screens.DetailSheet
@@ -76,6 +83,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Holds the folder shown in the detail sheet. */
@@ -96,7 +104,9 @@ fun ZtorageApp() = StorageAccessGate { ZtorageMain() }
 @Composable
 private fun ZtorageMain() {
     val backdrop = rememberLayerBackdrop()
-    val snackbar = remember { SnackbarHostState() }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf<List<MenuItem>?>(null) }
+    LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
     val scope = rememberCoroutineScope()
     val detailVm: DetailViewModel = viewModel()
     val detail by detailVm.detail.collectAsState()
@@ -107,17 +117,19 @@ private fun ZtorageMain() {
     var newFolderDialog by rememberSaveable { mutableStateOf(false) }
     val current = stack.lastOrNull()
 
-    BackHandler(enabled = detail != null || fabOpen || stack.isNotEmpty()) {
+    BackHandler(enabled = detail != null || fabOpen || newFolderDialog || menu != null || stack.isNotEmpty()) {
         when {
+            newFolderDialog -> newFolderDialog = false
+            menu != null -> menu = null
             detail != null -> detailVm.close()
             fabOpen -> fabOpen = false
             else -> stack = stack.dropLast(1)
         }
     }
-    val soon: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
+    val soon: (String) -> Unit = { toast = it }
     val ctx = LocalContext.current
     val error by Repository.storage.error.collectAsState()
-    LaunchedEffect(error) { error?.let { snackbar.showSnackbar(it); Repository.storage.clearError() } }
+    LaunchedEffect(error) { error?.let { toast = it; Repository.storage.clearError() } }
     val openFile: (String) -> Unit = { path -> openWithApp(ctx, path)?.let(soon) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
@@ -126,9 +138,9 @@ private fun ZtorageMain() {
             local.forEach { java.io.File(it).delete() }
         }
     }
-    val overlayOpen = fabOpen || detail != null
-    val blurRadius by animateDpAsState(if (overlayOpen) 16.dp else 0.dp, label = "blur")
-    val scrim by animateFloatAsState(if (overlayOpen) 0.35f else 0f, label = "scrim")
+    val overlayOpen = fabOpen || detail != null || newFolderDialog
+    val blurRadius by animateDpAsState(if (overlayOpen) 16.dp else 0.dp, spring(stiffness = Spring.StiffnessLow), label = "blur")
+    val scrim by animateFloatAsState(if (overlayOpen) 0.35f else 0f, Motion.fade, label = "scrim")
     val bars = WindowInsets.statusBars.asPaddingValues()
     val navBar = WindowInsets.navigationBars.asPaddingValues()
     val contentPadding = PaddingValues(top = bars.calculateTopPadding() + 68.dp, bottom = navBar.calculateBottomPadding() + 120.dp)
@@ -136,11 +148,16 @@ private fun ZtorageMain() {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         // Everything glass refracts lives in this layer; glass controls are siblings drawn above it.
         Box(Modifier.fillMaxSize().then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier).layerBackdrop(backdrop)) {
-            AnimatedContent(current, label = "nav") { path ->
+            AnimatedContent(current, label = "nav", transitionSpec = {
+                // opening zooms in from the content, going back settles outwards; both on springs
+                val deeper = (targetState?.length ?: 0) > (initialState?.length ?: 0)
+                val from = if (deeper) 0.88f else 1.1f
+                (fadeIn(Motion.fade) + scaleIn(Motion.pop, from)) togetherWith (fadeOut(Motion.fade) + scaleOut(Motion.pop, if (deeper) 1.1f else 0.88f))
+            }) { path ->
                 if (path == null) {
                     HomeScreen(contentPadding, onOpenFolder = { stack = stack + it }, onOpenFile = openFile, onShowDetail = detailVm::open, onMessage = soon)
                 } else {
-                    FolderScreen(path, contentPadding, onOpenFolder = { stack = stack + it }, onOpenFile = openFile, onShowDetail = detailVm::open, onMessage = soon)
+                    FolderScreen(path, contentPadding, onOpenFolder = { stack = stack + it }, onOpenFile = openFile, onShowDetail = detailVm::open, onMessage = soon, onMenu = { menu = it })
                 }
             }
         }
@@ -160,13 +177,7 @@ private fun ZtorageMain() {
             if (current == null) {
                 GlassButton(backdrop, { soon("No new notifications") }) { ZIcon(R.drawable.ic_notification) }
             } else {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    GlassButton(backdrop, { menu = true }) { ZIcon(R.drawable.ic_more_vertical) }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; detailVm.open(current) })
-                    }
-                }
+                GlassButton(backdrop, { menu = listOf(MenuItem("Details") { detailVm.open(current) }) }) { ZIcon(R.drawable.ic_more_vertical) }
             }
         }
 
@@ -187,8 +198,8 @@ private fun ZtorageMain() {
         AnimatedVisibility(
             detail != null,
             Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
+            enter = slideInVertically(Motion.slide) { it } + scaleIn(Motion.pop, 0.92f, TransformOrigin(0.5f, 1f)) + fadeIn(Motion.fade),
+            exit = slideOutVertically(Motion.slide) { it } + scaleOut(Motion.pop, 0.92f, TransformOrigin(0.5f, 1f)) + fadeOut(Motion.fade),
         ) {
             // Keep the last value while sliding out.
             val d = remember(detail) { detail }
@@ -200,7 +211,7 @@ private fun ZtorageMain() {
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AnimatedVisibility(fabOpen, enter = fadeIn() + slideInVertically { it / 2 }, exit = fadeOut() + slideOutVertically { it / 2 }) {
+            AnimatedVisibility(fabOpen, enter = morphIn(TransformOrigin(1f, 1f)) + slideInVertically(Motion.slide) { it / 3 }, exit = morphOut(TransformOrigin(1f, 1f))) {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     FabAction(backdrop, "New Document", R.drawable.ic_file_plus) { fabOpen = false; soon("New Document is coming soon") }
                     FabAction(backdrop, "Scan Document", R.drawable.ic_scan) { fabOpen = false; soon("Scanning is coming soon") }
@@ -209,31 +220,26 @@ private fun ZtorageMain() {
                 }
             }
             if (detail == null) {
-                val turn by animateFloatAsState(if (fabOpen) 45f else 0f, label = "fab")
+                val turn by animateFloatAsState(if (fabOpen) 45f else 0f, Motion.pop, label = "fab")
                 GlassButton(backdrop, { fabOpen = !fabOpen }, size = 56.dp, tint = Lime, alpha = 0.9f) {
                     ZIcon(R.drawable.ic_plus, tint = Color.Black, size = 26.dp, modifier = Modifier.rotate(turn))
                 }
             }
         }
 
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 96.dp))
-    }
+        var lastToast by remember { mutableStateOf("") }
+        toast?.let { lastToast = it }
+        AnimatedVisibility(toast != null, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 96.dp),
+            enter = morphIn(TransformOrigin(0.5f, 1f)), exit = morphOut(TransformOrigin(0.5f, 1f))) { GlassToast(backdrop, lastToast) }
 
-    if (newFolderDialog) {
-        var name by remember { mutableStateOf("") }
-        val parent = current ?: "/"
-        AlertDialog(
-            onDismissRequest = { newFolderDialog = false },
-            title = { Text("New Folder") },
-            text = { OutlinedTextField(name, { name = it }, singleLine = true, placeholder = { Text("Folder name") }) },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank(), onClick = {
-                    newFolderDialog = false
-                    scope.launch { Repository.storage.createFolder(parent, name) }
-                }) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { newFolderDialog = false }) { Text("Cancel") } },
-        )
+        GlassMenu(backdrop, menu, top = bars.calculateTopPadding() + 64.dp, onDismiss = { menu = null })
+
+        if (newFolderDialog) {
+            val parent = current ?: "/"
+            GlassNameDialog(backdrop, "New Folder", "Folder name", "Create",
+                onConfirm = { name -> newFolderDialog = false; scope.launch { Repository.storage.createFolder(parent, name) } },
+                onDismiss = { newFolderDialog = false })
+        }
     }
 }
 
@@ -242,9 +248,9 @@ private fun FabAction(backdrop: com.kyant.backdrop.Backdrop, label: String, icon
     Row(
         Modifier
             .height(44.dp)
+            .springClick(onClick)
             .glass(backdrop, CircleShape, alpha = 0.92f, tint = Color.White, lens = false)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -270,7 +276,7 @@ private fun BottomNav(backdrop: com.kyant.backdrop.Backdrop, onFiles: () -> Unit
 @Composable
 private fun NavItem(icon: Int, active: Boolean, ink: Color, onClick: () -> Unit) {
     Box(
-        Modifier.size(46.dp).clip(CircleShape).background(if (active) ink else Color.Transparent).clickable(onClick = onClick),
+        Modifier.size(46.dp).springClick(onClick).clip(CircleShape).background(if (active) ink else Color.Transparent),
         contentAlignment = Alignment.Center,
     ) { ZIcon(icon, tint = if (active) MaterialTheme.colorScheme.surface else ink, size = 22.dp) }
 }

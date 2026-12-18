@@ -1,5 +1,17 @@
 package app.ztorage.mobile.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+import app.ztorage.mobile.ui.components.springClick
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,8 +47,17 @@ import java.util.Locale
 fun DetailSheet(d: FolderDetail, backdrop: Backdrop, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val scope = rememberCoroutineScope()
+    val drop = remember { Animatable(0f) }
     Column(
         modifier
+            .offset { IntOffset(0, drop.value.roundToInt()) }
+            .draggable(
+                rememberDraggableState { d -> scope.launch { drop.snapTo((drop.value + d).coerceAtLeast(0f)) } },
+                Orientation.Vertical,
+                // fling down or pull past a third of the sheet to close, otherwise spring back
+                onDragStopped = { v -> if (drop.value > 220f || v > 1800f) onClose() else drop.animateTo(0f, spring(0.7f, 400f), v) },
+            )
             .fillMaxWidth()
             .glass(backdrop, shape, alpha = 0.9f, blur = 24.dp, lens = false)
             .clickable(enabled = false) {}
@@ -45,7 +66,7 @@ fun DetailSheet(d: FolderDetail, backdrop: Backdrop, onClose: () -> Unit, modifi
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Detail Folders", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(32.dp).springClick(onClose).clip(CircleShape), contentAlignment = Alignment.Center) {
                 ZIcon(R.drawable.ic_close, size = 18.dp)
             }
         }

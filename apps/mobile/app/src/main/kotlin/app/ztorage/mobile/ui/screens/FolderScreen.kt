@@ -1,5 +1,16 @@
 package app.ztorage.mobile.ui.screens
 
+import app.ztorage.mobile.ui.components.springClick
+import app.ztorage.mobile.ui.components.Motion
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -21,8 +32,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import app.ztorage.mobile.ui.components.MenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,6 +112,7 @@ fun FolderScreen(
     onOpenFile: (String) -> Unit,
     onShowDetail: (String) -> Unit,
     onMessage: (String) -> Unit,
+    onMenu: (List<MenuItem>) -> Unit,
 ) {
     val vm: FolderViewModel = viewModel(key = path, factory = viewModelFactory { initializer { FolderViewModel(Repository.storage, path) } })
     val ui by vm.state.collectAsState()
@@ -119,11 +130,14 @@ fun FolderScreen(
                 }
                 Avatars()
             }
-            SortRow(data, vm, Modifier.padding(horizontal = hp, vertical = 14.dp))
+            SortRow(data, vm, onMenu, Modifier.padding(horizontal = hp, vertical = 14.dp))
         }
     }
 
-    if (data.grid) {
+    AnimatedContent(data.grid, label = "layout", transitionSpec = {
+        (fadeIn(Motion.fade) + scaleIn(Motion.pop, 0.92f)) togetherWith (fadeOut(Motion.fade) + scaleOut(Motion.pop, 0.92f))
+    }) { grid ->
+    if (grid) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
@@ -133,13 +147,13 @@ fun FolderScreen(
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) { header() }
             items(l.folders, key = { it.path }) { f ->
-                Column(Modifier.combinedClickable(onClick = { onOpenFolder(f.path) }, onLongClick = { onShowDetail(f.path) })) {
+                Column(Modifier.animateItem(placementSpec = Motion.place).springClick({ onOpenFolder(f.path) }, onLongClick = { onShowDetail(f.path) })) {
                     FolderCard("", "", papers = minOf(3, f.childCount), compact = true)
                     Text(f.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     Text(count(f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(l.files, key = { it.path }) { f -> FileCard(f, onClick = { onOpenFile(f.path) }) }
+            items(l.files, key = { it.path }) { f -> FileCard(f, Modifier.animateItem(placementSpec = Motion.place), onClick = { onOpenFile(f.path) }) }
         }
     } else {
         LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(4.dp), modifier = bg) {
@@ -149,6 +163,7 @@ fun FolderScreen(
                     icon = { ZIcon(R.drawable.ic_folder, tint = FolderBlue, size = 26.dp) },
                     title = f.name,
                     sub = count(f),
+                    modifier = Modifier.animateItem(placementSpec = Motion.place),
                     onClick = { onOpenFolder(f.path) },
                     onLongClick = { onShowDetail(f.path) },
                 )
@@ -158,11 +173,13 @@ fun FolderScreen(
                     icon = { FileTile(f) },
                     title = f.name,
                     sub = "${formatSize(f.size)} • ${f.extension.uppercase()} • ${timeAgo(f.modified)}",
+                    modifier = Modifier.animateItem(placementSpec = Motion.place),
                     onClick = { onOpenFile(f.path) },
                     onLongClick = {},
                 )
             }
         }
+    }
     }
 }
 
@@ -182,22 +199,17 @@ private fun Avatars() {
 }
 
 @Composable
-private fun SortRow(ui: FolderUi, vm: FolderViewModel, modifier: Modifier) {
-    var open by remember { mutableStateOf(false) }
+private fun SortRow(ui: FolderUi, vm: FolderViewModel, onMenu: (List<MenuItem>) -> Unit, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
-            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.springClick({
+                onMenu(SortBy.entries.map { by -> MenuItem(by.name, by == ui.sortBy) { vm.sortBy(by) } } +
+                    listOf(MenuItem("Ascending", ui.ascending) { vm.setAscending(true) }, MenuItem("Descending", !ui.ascending) { vm.setAscending(false) }))
+            }).clip(RoundedCornerShape(8.dp)).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Sort by ", style = MaterialTheme.typography.bodySmall, color = muted)
                 Text(ui.sortBy.name, style = MaterialTheme.typography.labelMedium)
                 ZIcon(R.drawable.ic_sort, size = 14.dp, modifier = Modifier.padding(start = 4.dp))
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                SortBy.entries.forEach { by ->
-                    DropdownMenuItem(text = { Text((if (by == ui.sortBy) "✓ " else "") + by.name) }, onClick = { vm.sortBy(by); open = false })
-                }
-                DropdownMenuItem(text = { Text(if (ui.ascending) "✓ Ascending" else "Ascending") }, onClick = { vm.setAscending(true); open = false })
-                DropdownMenuItem(text = { Text(if (!ui.ascending) "✓ Descending" else "Descending") }, onClick = { vm.setAscending(false); open = false })
             }
         }
         ViewToggle(R.drawable.ic_layout_grid, ui.grid) { vm.toggleGrid(true) }
@@ -207,14 +219,15 @@ private fun SortRow(ui: FolderUi, vm: FolderViewModel, modifier: Modifier) {
 
 @Composable
 private fun ViewToggle(icon: Int, active: Boolean, onClick: () -> Unit) {
-    Box(Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        ZIcon(icon, size = 20.dp, tint = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+    Box(Modifier.size(36.dp).springClick(onClick).clip(CircleShape), contentAlignment = Alignment.Center) {
+        val tint by animateColorAsState(if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), spring(stiffness = Spring.StiffnessMediumLow), label = "tint")
+        ZIcon(icon, size = 20.dp, tint = tint)
     }
 }
 
 @Composable
-private fun FileCard(f: FileItem, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick)) {
+private fun FileCard(f: FileItem, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.springClick(onClick)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(extColor(f.extension).copy(alpha = 0.10f)),
             contentAlignment = Alignment.Center,
@@ -225,9 +238,9 @@ private fun FileCard(f: FileItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ListRow(icon: @Composable () -> Unit, title: String, sub: String, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun ListRow(icon: @Composable () -> Unit, title: String, sub: String, modifier: Modifier, onClick: () -> Unit, onLongClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().springClick(onClick, onLongClick).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { icon() }

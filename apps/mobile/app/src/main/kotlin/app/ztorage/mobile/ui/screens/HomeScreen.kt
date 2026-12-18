@@ -1,5 +1,7 @@
 package app.ztorage.mobile.ui.screens
 
+import app.ztorage.mobile.ui.components.springClick
+import app.ztorage.mobile.ui.components.Motion
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -92,13 +94,13 @@ fun HomeScreen(
             Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 data.folders.forEach { f ->
                     Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = { onOpenFolder(f.path) }, onLongClick = { onShowDetail(f.path) }),
+                        Modifier.weight(1f).springClick({ onOpenFolder(f.path) }, onLongClick = { onShowDetail(f.path) }).clip(RoundedCornerShape(14.dp)),
                     ) { FolderCard(f.name, if (f.childCount == 0) "Empty" else if (f.childCount == 1) "1 file" else "${f.childCount} files", papers = minOf(3, f.childCount)) }
                 }
             }
         }
         item { SectionHeader("Recently Modified", onSeeMore = { onOpenFolder("/") }) }
-        items(data.recent, key = { it.path }) { RecentRow(it, onClick = { onOpenFile(it.path) }, onMore = { onMessage("File actions are coming soon") }) }
+        items(data.recent, key = { it.path }) { RecentRow(it, Modifier.animateItem(placementSpec = Motion.place), onClick = { onOpenFile(it.path) }, onMore = { onMessage("File actions are coming soon") }) }
     }
 }
 
@@ -106,7 +108,7 @@ fun HomeScreen(
 private fun SectionHeader(title: String, onSeeMore: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-        Row(Modifier.clickable(onClick = onSeeMore), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.springClick(onSeeMore), verticalAlignment = Alignment.CenterVertically) {
             Text("See More", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             ZIcon(R.drawable.ic_arrow_up_right, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 12.dp, modifier = Modifier.padding(start = 2.dp))
         }
@@ -129,8 +131,7 @@ private fun StorageCard(usage: StorageUsage, onDetails: () -> Unit) {
                     "Details",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable(onClick = onDetails).padding(horizontal = 14.dp, vertical = 7.dp),
+                    modifier = Modifier.springClick(onDetails).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
@@ -166,10 +167,9 @@ private fun Legend(c: Category, modifier: Modifier) {
 }
 
 @Composable
-private fun RecentRow(f: FileItem, onClick: () -> Unit, onMore: () -> Unit) {
+private fun RecentRow(f: FileItem, modifier: Modifier, onClick: () -> Unit, onMore: () -> Unit) {
     Surface(
-        onClick,
-        Modifier.padding(horizontal = 20.dp).fillMaxWidth(),
+        modifier.padding(horizontal = 20.dp).fillMaxWidth().springClick(onClick),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -181,7 +181,7 @@ private fun RecentRow(f: FileItem, onClick: () -> Unit, onMore: () -> Unit) {
                 Text("${formatSize(f.size)} • ${f.extension.uppercase()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Modified ${timeAgo(f.modified)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
             }
-            Box(Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onMore), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(36.dp).springClick(onMore).clip(CircleShape), contentAlignment = Alignment.Center) {
                 ZIcon(R.drawable.ic_more_horizontal, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
