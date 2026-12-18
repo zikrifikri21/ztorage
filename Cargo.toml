@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "apps/desktop"]
+members = ["crates/core", "crates/ffi", "apps/desktop"]
 
 # Debug builds only keep line numbers (not full symbols); this cuts target/ size several times over.
 [profile.dev]
@@ -15,3 +15,8 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Android build of ztorage-ffi: UniFFI turns Rust panics into Kotlin exceptions only with unwinding, so no panic=abort here.
+[profile.android]
+inherits = "release"
+panic = "unwind"

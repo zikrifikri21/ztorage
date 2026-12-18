@@ -5,6 +5,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Android app (`apps/mobile`): Kotlin + Jetpack Compose with a Liquid Glass interface, running on the same Rust storage engine through UniFFI (`crates/ffi`). Work in progress, not part of the desktop releases.
+
+### Changed
+- The repository is a Cargo workspace: `crates/core` (storage engine), `crates/ffi` (Kotlin bridge) and `apps/desktop`. Desktop behaviour is unchanged.
+
 ## [0.2.1] - 2026-12-18
 
 ### Fixed

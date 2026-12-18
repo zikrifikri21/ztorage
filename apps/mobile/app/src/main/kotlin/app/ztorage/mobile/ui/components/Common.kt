@@ -1,0 +1,71 @@
+package app.ztorage.mobile.ui.components
+
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import app.ztorage.mobile.R
+import app.ztorage.mobile.data.FileItem
+
+@Composable
+fun ZIcon(@DrawableRes id: Int, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current, size: Dp = 22.dp) =
+    Icon(painterResource(id), contentDescription = null, modifier = modifier.size(size), tint = tint)
+
+/** Rounded tile with a file glyph, tinted by extension (docx blue, xlsx green, ...). */
+@Composable
+fun FileTile(item: FileItem, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+    val color = extColor(item.extension)
+    Box(
+        modifier.size(size).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) { ZIcon(extIcon(item.extension), tint = color, size = size * 0.5f) }
+}
+
+fun extColor(ext: String) = when (ext.lowercase()) {
+    "doc", "docx" -> Color(0xFF2B6CE6)
+    "xls", "xlsx", "csv" -> Color(0xFF1E9E5A)
+    "pdf" -> Color(0xFFE5484D)
+    "png", "jpg", "jpeg", "gif", "webp" -> Color(0xFFE8892B)
+    "mov", "mp4", "mkv" -> Color(0xFF7A3FE0)
+    "mp3", "wav", "flac" -> Color(0xFFD6409F)
+    "zip", "rar", "7z" -> Color(0xFF8A929C)
+    else -> Color(0xFF5B6670)
+}
+
+@DrawableRes
+fun extIcon(ext: String) = when (ext.lowercase()) {
+    "png", "jpg", "jpeg", "gif", "webp" -> R.drawable.ic_image
+    "mov", "mp4", "mkv" -> R.drawable.ic_video
+    "mp3", "wav", "flac" -> R.drawable.ic_audio
+    "zip", "rar", "7z" -> R.drawable.ic_file_zip
+    else -> R.drawable.ic_file
+}
+
+fun formatSize(bytes: Long, decimals: Int = 1): String {
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var v = bytes.toDouble()
+    var i = 0
+    while (v >= 1000 && i < units.lastIndex) { v /= 1000; i++ }
+    return if (i == 0) "$bytes B" else "${"%.${decimals}f".format(v)} ${units[i]}"
+}
+
+fun timeAgo(millis: Long, now: Long = System.currentTimeMillis()): String {
+    val m = (now - millis) / 60_000
+    return when {
+        m < 1 -> "just now"
+        m < 60 -> "$m min ago"
+        m < 60 * 24 -> "${m / 60} h ago"
+        else -> "${m / 1440} d ago"
+    }
+}

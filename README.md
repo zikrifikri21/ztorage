@@ -93,6 +93,7 @@ To build the macOS `.dmg` yourself, run `./apps/desktop/packaging/macos/build-dm
 
 ```
 crates/core/            Storage engine shared by every app: listing, search, transfers, CRUD (OpenDAL, no UI, no saved state)
+crates/ffi/             UniFFI bridge that exposes the engine to Kotlin (Android)
 apps/desktop/           The desktop app (egui)
   src/main.rs           Window setup
   src/core.rs           Saved connections and settings (JSON + OS keyring); re-exports the engine
@@ -106,7 +107,7 @@ apps/desktop/           The desktop app (egui)
   src/theme.rs          Colors (WCAG-checked), fonts, egui styling
   assets/               Icons (Hugeicons), font (Plus Jakarta Sans), logo, app icons
   packaging/            macOS .app/.dmg script, Linux desktop entry
-apps/mobile/            The Android app (Kotlin + Jetpack Compose)
+apps/mobile/            The Android app (Kotlin + Jetpack Compose, Liquid Glass UI); build the native part with scripts/build-android-core.ps1
 ```
 
 Connection details are saved in `connections.json` in your user data folder, and secrets in the OS keychain.
