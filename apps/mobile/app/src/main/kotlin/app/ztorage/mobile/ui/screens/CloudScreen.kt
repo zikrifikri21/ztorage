@@ -1,6 +1,14 @@
 package app.ztorage.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.TransformOrigin
+import app.ztorage.mobile.ui.components.Motion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -138,20 +146,27 @@ fun AddConnectionDialog(backdrop: Backdrop, onDismiss: () -> Unit, onSaved: () -
         Text("Add connection", style = MaterialTheme.typography.titleLarge)
         Segmented(listOf(ConnectionKind.Google to "Drive", ConnectionKind.S3 to "S3", ConnectionKind.DigitalOcean to "Spaces", ConnectionKind.CustomS3 to "Custom"), kind, { kind = it }, Modifier.padding(top = 16.dp))
         val gap = Modifier.padding(top = 10.dp)
-        GlassField(name, { name = it }, if (google) "Name (defaults to the account's email)" else "Name", Modifier.padding(top = 14.dp), focus = focus, last = !google || saved != null)
-        if (google) {
-            if (saved != null) Text("Using your saved Google OAuth client. You pick the account in the browser.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = gap.padding(top = 4.dp))
-            else {
-                GlassField(access, { access = it }, "OAuth client ID", gap, last = false)
-                GlassField(secret, { secret = it }, "OAuth client secret", gap, password = true, onDone = save)
-                Text("Create an OAuth client of type \"Desktop app\" in Google Cloud Console and enable the Drive API. It is saved once on this phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = gap)
+        // fields morph as one block: the box resizes with a spring while the old form fades out and the new one scales in
+        AnimatedContent(kind, Modifier.animateContentSize(Motion.popSize), contentAlignment = Alignment.TopStart, label = "kind", transitionSpec = {
+            (fadeIn(Motion.fade) + scaleIn(Motion.pop, initialScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 0f))) togetherWith fadeOut(Motion.fade)
+        }) { _ ->
+            Column {
+            GlassField(name, { name = it }, if (google) "Name (optional)" else "Name", Modifier.padding(top = 14.dp), focus = focus, last = !google || saved != null)
+            if (google) {
+                if (saved != null) Text("Using your saved Google OAuth client. You pick the account in the browser.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = gap.padding(top = 4.dp))
+                else {
+                    GlassField(access, { access = it }, "OAuth client ID", gap, last = false)
+                    GlassField(secret, { secret = it }, "OAuth client secret", gap, password = true, onDone = save)
+                    Text("Create an OAuth client of type \"Desktop app\" in Google Cloud Console and enable the Drive API. It is saved once on this phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = gap)
+                }
+            } else {
+                if (kind == ConnectionKind.CustomS3) GlassField(endpoint, { endpoint = it }, "Endpoint (https://...)", gap, last = false)
+                GlassField(region, { region = it }, if (kind == ConnectionKind.DigitalOcean) "Region (e.g. nyc3)" else "Region (e.g. us-east-1)", gap, last = false)
+                GlassField(bucket, { bucket = it }, "Bucket", gap, last = false)
+                GlassField(access, { access = it }, "Access key", gap, last = false)
+                GlassField(secret, { secret = it }, "Secret key", gap, password = true, onDone = save)
             }
-        } else {
-            if (kind == ConnectionKind.CustomS3) GlassField(endpoint, { endpoint = it }, "Endpoint (https://...)", gap, last = false)
-            GlassField(region, { region = it }, if (kind == ConnectionKind.DigitalOcean) "Region (e.g. nyc3)" else "Region (e.g. us-east-1)", gap, last = false)
-            GlassField(bucket, { bucket = it }, "Bucket", gap, last = false)
-            GlassField(access, { access = it }, "Access key", gap, last = false)
-            GlassField(secret, { secret = it }, "Secret key", gap, password = true, onDone = save)
+            }
         }
         error?.let { Text(it, color = Color(0xFFE5484D), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp)) }
         DialogButtons(if (busy) (if (google) "Waiting for Google..." else "Connecting...") else if (google) "Sign in with Google" else "Test & save", save, { job?.cancel(); onDismiss() }, enabled = !busy, modifier = Modifier.padding(top = 18.dp))
