@@ -5,6 +5,7 @@ mod core;
 mod dialogs;
 mod explorer;
 mod files;
+mod filters;
 mod google;
 mod home;
 mod icons;

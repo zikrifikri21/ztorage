@@ -2,28 +2,21 @@
 use crate::{
     app::*,
     explorer::Cmd,
+    filters::{middle, name_galley, relevance},
     icons::icon,
     local::shell,
     ui::{self, Kind},
 };
-use chrono::{Datelike, Local, NaiveDate, TimeZone};
+use chrono::{Local, NaiveDate, TimeZone};
 use egui::{
-    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    Ui, Vec2, pos2, vec2,
+    Align, Align2, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    Vec2, pos2, vec2,
 };
 
-const ROW_H: f32 = 42.0;
+pub(crate) const ROW_H: f32 = 42.0;
 const CHECK_W: f32 = 40.0;
 const SIZE_W: f32 = 110.0;
 const WHEN_W: f32 = 190.0;
-
-fn tokens(s: &str) -> Vec<String> {
-    s.to_lowercase()
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .map(|t| t.trim_start_matches('.').to_string())
-        .filter(|t| !t.is_empty())
-        .collect()
-}
 
 fn day_start(d: NaiveDate) -> i64 {
     Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().map(|x| x.timestamp()).unwrap_or(i64::MIN)
@@ -39,6 +32,9 @@ pub(crate) enum Act {
     Delete,
     ClearSel,
     Deep,
+    Rescan,
+    WholeDrive,
+    Reveal(String),
     ClearFilters,
     Sort(SortKey),
     Stop,
@@ -72,7 +68,15 @@ fn checkbox(ui: &Ui, p: &crate::theme::Palette, center: Pos2, state: Option<bool
     }
 }
 
-fn menu_item(ui: &mut Ui, p: &crate::theme::Palette, ico: &str, label: &str, shortcut: &str, enabled: bool, danger: bool) -> bool {
+pub(crate) fn menu_item(
+    ui: &mut Ui,
+    p: &crate::theme::Palette,
+    ico: &str,
+    label: &str,
+    shortcut: &str,
+    enabled: bool,
+    danger: bool,
+) -> bool {
     let fg = if danger { p.destructive } else { p.foreground };
     let mut b = egui::Button::image_and_text(icon(ico, 16.0, fg), RichText::new(label).color(fg))
         .frame_when_inactive(false)
@@ -92,14 +96,15 @@ impl App {
     pub fn rebuild_view(&mut self) {
         self.p.view_dirty = false;
         let q = self.p.f.name.to_lowercase();
-        let types = tokens(&self.p.f.kind);
+        let types = self.p.f.types();
         let group = |w: &str| types.iter().any(|t| t == w || *t == format!("{w}s"));
         let (from, to) = (self.p.f.from.map(day_start), self.p.f.to.or(self.p.f.from).map(|d| day_start(d) + 86_400 - 1));
         let (smin, smax) = match self.p.f.size {
             SizeFilter::Any => (0, u64::MAX),
             SizeFilter::Small => (0, 1 << 20),
-            SizeFilter::Medium => (1 << 20, 100 << 20),
-            SizeFilter::Large => (100 << 20, u64::MAX),
+            SizeFilter::Medium => (1 << 20, 16 << 20),
+            SizeFilter::Large => (16 << 20, (128 << 20) + 1),
+            SizeFilter::Huge => ((128 << 20) + 1, u64::MAX),
         };
         let by_meta = from.is_some() || self.p.f.size != SizeFilter::Any; // folders carry no size/date, so these filters hide them
         let mut v: Vec<usize> = self
@@ -133,15 +138,20 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
-        let (key, asc, ents) = (self.p.sort_key, self.p.sort_asc, &self.p.entries);
+        let (key, asc, ents, search) = (self.p.sort_key, self.p.sort_asc, &self.p.entries, self.p.in_search);
+        let q = q.trim();
         v.sort_by(|&a, &b| {
             let (a, b) = (&ents[a], &ents[b]);
             let o = match key {
                 SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 SortKey::Size => a.size.cmp(&b.size),
                 SortKey::Modified => a.modified.cmp(&b.modified),
+                SortKey::Location => dir_of(&a.path).to_lowercase().cmp(&dir_of(&b.path).to_lowercase()),
+                SortKey::Relevance => relevance(&a.name, q).cmp(&relevance(&b.name, q)).then(b.modified.cmp(&a.modified)),
             };
-            b.is_dir.cmp(&a.is_dir).then(if asc { o } else { o.reverse() }) // folders stay on top
+            let o = if asc { o } else { o.reverse() };
+            // folders stay on top, except among search results where the best match leads
+            if search { o } else { b.is_dir.cmp(&a.is_dir).then(o) }
         });
         self.p.view = v;
     }
@@ -181,7 +191,7 @@ impl App {
                     },
                 );
             }
-            if self.settings.cards {
+            if self.cards_on() {
                 self.cards(ui, &mut acts);
             } else {
                 self.table(ui, &mut acts);
@@ -203,6 +213,13 @@ impl App {
                 Act::Do(c) => self.command(c),
                 Act::ClearSel => self.p.sel.clear(),
                 Act::Deep => self.deep_search(),
+                Act::Rescan => {
+                    if self.p.in_search && (!self.p.f.name.trim().is_empty() || !self.p.f.types().is_empty()) {
+                        self.deep_search();
+                    }
+                }
+                Act::WholeDrive => self.search_whole_drive(),
+                Act::Reveal(path) => self.reveal(&path),
                 Act::ClearFilters => {
                     self.p.f.reset();
                     self.p.view_dirty = true;
@@ -228,40 +245,40 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let p = self.palette;
         ui.horizontal(|ui| {
-            // "New" menu button: plus, label, chevron
-            let galley = ui.painter().layout_no_wrap("New".into(), FontId::proportional(14.0), p.primary_fg);
-            let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 74.0, 36.0), Sense::click());
-            ui.painter().rect_filled(rect, 8.0, p.primary);
-            icon("plus", 16.0, p.primary_fg)
-                .paint_at(ui, Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(16.0)));
-            ui.painter().galley(pos2(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley.clone(), p.primary_fg);
-            icon("chevron-down", 14.0, p.primary_fg)
-                .paint_at(ui, Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(14.0)));
-            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-            egui::Popup::menu(&r).show(|ui| {
-                if menu_item(ui, &p, "folder-plus", "New folder", "", true, false) {
-                    acts.push(Act::NewFolder);
+            if !self.p.in_search {
+                // "New" menu button: plus, label, chevron
+                let galley = ui.painter().layout_no_wrap("New".into(), FontId::proportional(14.0), p.primary_fg);
+                let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 74.0, 36.0), Sense::click());
+                ui.painter().rect_filled(rect, 8.0, p.primary);
+                icon("plus", 16.0, p.primary_fg)
+                    .paint_at(ui, Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(16.0)));
+                ui.painter().galley(pos2(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley.clone(), p.primary_fg);
+                icon("chevron-down", 14.0, p.primary_fg)
+                    .paint_at(ui, Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(14.0)));
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                egui::Popup::menu(&r).show(|ui| {
+                    if menu_item(ui, &p, "folder-plus", "New folder", "", true, false) {
+                        acts.push(Act::NewFolder);
+                    }
+                    if menu_item(ui, &p, "upload", "Upload files…", "", true, false) {
+                        acts.push(Act::UploadFiles);
+                    }
+                    if menu_item(ui, &p, "folder-up", "Upload folder…", "", true, false) {
+                        acts.push(Act::UploadDir);
+                    }
+                    if self.local_dir().is_some() && menu_item(ui, &p, "file", "Paste", "Ctrl V", true, false) {
+                        acts.push(Act::Do(Cmd::Paste));
+                    }
+                });
+            }
+            if self.p.in_search {
+                if ui::button(ui, &p, Kind::Outline, Some("refresh"), "Search again").clicked() {
+                    acts.push(Act::Deep);
                 }
-                if menu_item(ui, &p, "upload", "Upload files…", "", true, false) {
-                    acts.push(Act::UploadFiles);
-                }
-                if menu_item(ui, &p, "folder-up", "Upload folder…", "", true, false) {
-                    acts.push(Act::UploadDir);
-                }
-                if self.local_dir().is_some() && menu_item(ui, &p, "file", "Paste", "Ctrl V", true, false) {
-                    acts.push(Act::Do(Cmd::Paste));
-                }
-            });
-            if ui::icon_button(ui, &p, Kind::Outline, "refresh", "Refresh").clicked() {
+            } else if ui::icon_button(ui, &p, Kind::Outline, "refresh", "Refresh").clicked() {
                 acts.push(Act::Refresh);
             }
-            for (cards, ico, tip) in [(false, "list", "List"), (true, "layout-grid", "Cards")] {
-                let kind = if self.settings.cards == cards { Kind::Outline } else { Kind::Ghost };
-                if ui::icon_button(ui, &p, kind, ico, tip).clicked() && self.settings.cards != cards {
-                    self.settings.cards = cards;
-                    crate::core::save_settings(&self.settings);
-                }
-            }
+            self.view_switch(ui);
             if !self.p.sel.is_empty() {
                 let narrow = ui.available_width() < 520.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -321,302 +338,15 @@ impl App {
         });
     }
 
-    fn filter_row(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let p = self.palette;
-        // wide panels keep everything on one line; narrow ones put the search buttons on a second line
-        let w = ui.available_width();
-        let wide = w >= 780.0;
-        let buttons = |ui: &mut Ui, acts: &mut Vec<Act>, pad: bool| {
-            ui.vertical(|ui| {
-                if pad {
-                    ui.add_space(20.0); // lines the buttons up with the inputs, which have a label above them
-                }
-                ui.horizontal(|ui| {
-                    if ui::button(ui, &p, Kind::Outline, Some("search"), "Search all subfolders")
-                        .on_hover_text("Scan every folder below this one for the name / type (Enter does the same)")
-                        .clicked()
-                    {
-                        acts.push(Act::Deep);
-                    }
-                    if ui::button(ui, &p, Kind::Ghost, None, "Clear").clicked() {
-                        acts.push(Act::ClearFilters);
-                    }
-                });
-            });
-        };
-        ui.horizontal(|ui| {
-            // Type, with suggestions made of the extensions actually present in this folder
-            let before = self.p.f.kind.clone();
-            let type_w = if wide { 176.0 } else { (w - 116.0 - 100.0 - 44.0).clamp(80.0, 176.0) };
-            let te = ui::field(ui, &p, "Type", &mut self.p.f.kind, "e.g. php, sh, pdf", type_w, false);
-            if self.p.f.kind != before {
-                self.p.view_dirty = true;
-            }
-            if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                acts.push(Act::Deep);
-            }
-            self.type_suggestions(ui.ctx(), &te);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(RichText::new("Modified").size(12.0).color(p.muted_fg));
-                self.date_filter(ui);
-            });
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(RichText::new("Size").size(12.0).color(p.muted_fg));
-                let label = match self.p.f.size {
-                    SizeFilter::Any => "Any",
-                    SizeFilter::Small => "Under 1 MB",
-                    SizeFilter::Medium => "1–100 MB",
-                    SizeFilter::Large => "Over 100 MB",
-                };
-                let before = self.p.f.size;
-                egui::ComboBox::from_id_salt("size").selected_text(label).width(if wide { 120.0 } else { 100.0 }).show_ui(ui, |ui| {
-                    for (v, t) in [
-                        (SizeFilter::Any, "Any"),
-                        (SizeFilter::Small, "Under 1 MB"),
-                        (SizeFilter::Medium, "1–100 MB"),
-                        (SizeFilter::Large, "Over 100 MB"),
-                    ] {
-                        ui.selectable_value(&mut self.p.f.size, v, t);
-                    }
-                });
-                if self.p.f.size != before {
-                    self.p.view_dirty = true;
-                }
-            });
-            if wide {
-                buttons(ui, acts, true);
-            }
-        });
-        if !wide {
-            buttons(ui, acts, false);
-        }
-    }
-
-    fn type_suggestions(&mut self, ctx: &egui::Context, te: &egui::Response) {
-        let p = self.palette;
-        let id = Id::unique("type_pop");
-        let open: bool = ctx.data(|d| d.get_temp(id).unwrap_or(false));
-        let open = if te.gained_focus() || te.changed() {
-            true
-        } else if ctx.input(|i| i.pointer.any_pressed())
-            && !te.contains_pointer()
-            && !ctx.data(|d| d.get_temp::<bool>(id.with("inside")).unwrap_or(false))
-        {
-            false
-        } else {
-            open
-        };
-        ctx.data_mut(|d| d.insert_temp(id, open));
-        if !open || self.p.exts.is_empty() {
-            return;
-        }
-        let last =
-            self.p.f.kind.rsplit(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or("").trim_start_matches('.').to_lowercase();
-        let mut list: Vec<(&String, &usize)> = self.p.exts.iter().filter(|(x, _)| x.starts_with(&last) && **x != last).collect();
-        list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-        if list.is_empty() {
-            return;
-        }
-        let mut pick: Option<String> = None;
-        let inside =
-            Area::new(id.with("area")).order(Order::Foreground).fixed_pos(te.rect.left_bottom() + vec2(0.0, 4.0)).show(ctx, |ui| {
-                Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(176.0);
-                    ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                        for (x, n) in list.iter().take(40) {
-                            let r = ui.add(
-                                egui::Button::new(RichText::new(format!("{x}   {}", plural(**n, "file"))).color(p.foreground))
-                                    .frame(false)
-                                    .min_size(vec2(160.0, 26.0)),
-                            );
-                            if r.clicked() {
-                                pick = Some((*x).clone());
-                            }
-                        }
-                    });
-                });
-            });
-        ctx.data_mut(|d| d.insert_temp(id.with("inside"), inside.response.contains_pointer()));
-        if let Some(x) = pick {
-            let cut = self.p.f.kind.rfind(|c: char| c == ',' || c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
-            self.p.f.kind.truncate(cut);
-            self.p.f.kind.push_str(&x);
-            self.p.view_dirty = true;
-            ctx.data_mut(|d| d.insert_temp(id, false));
-        }
-    }
-
-    fn date_filter(&mut self, ui: &mut Ui) {
-        let p = self.palette;
-        let label = match (self.p.f.from, self.p.f.to) {
-            (None, _) => "Any date".to_string(),
-            (Some(a), None) => a.format("%b %-d").to_string(),
-            (Some(a), Some(b)) if a == b => a.format("%b %-d, %Y").to_string(),
-            (Some(a), Some(b)) => format!("{} – {}", a.format("%b %-d"), b.format("%b %-d, %Y")),
-        };
-        let color = if self.p.f.from.is_none() { p.muted_fg } else { p.foreground };
-        let galley = ui.painter().layout_no_wrap(label, FontId::proportional(14.0), color);
-        let (rect, r) = ui.allocate_exact_size(vec2((galley.size().x + 52.0).max(116.0), 36.0), Sense::click());
-        ui.painter().rect(rect, 8.0, p.card, Stroke::new(1.0, if r.hovered() { p.primary } else { p.control }), StrokeKind::Inside);
-        icon("calendar", 16.0, p.foreground)
-            .paint_at(ui, Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(16.0)));
-        ui.painter().galley(pos2(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley, color);
-        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-        egui::Popup::from_toggle_button_response(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let today = Local::now().date_naive();
-            ui.horizontal(|ui| {
-                for (t, days) in [("Today", 0), ("Last 7 days", 6), ("Last 30 days", 29)] {
-                    if ui::button(ui, &p, Kind::Ghost, None, t).clicked() {
-                        self.p.f.from = Some(today - chrono::Duration::days(days));
-                        self.p.f.to = Some(today);
-                        self.p.f.cal_pending = false;
-                        self.p.f.cal_month = today.with_day(1).unwrap();
-                        self.p.view_dirty = true;
-                    }
-                }
-            });
-            ui.horizontal_top(|ui| {
-                let m1 = self.p.f.cal_month;
-                let m2 = if m1.month() == 12 {
-                    NaiveDate::from_ymd_opt(m1.year() + 1, 1, 1)
-                } else {
-                    NaiveDate::from_ymd_opt(m1.year(), m1.month() + 1, 1)
-                }
-                .unwrap();
-                for (i, m) in [m1, m2].into_iter().enumerate() {
-                    ui.vertical(|ui| self.month_grid(ui, m, i == 0, i == 1));
-                }
-            });
-        });
-    }
-
-    fn month_grid(&mut self, ui: &mut Ui, first: NaiveDate, prev: bool, next: bool) {
-        let p = self.palette;
-        ui.horizontal(|ui| {
-            ui.set_width(7.0 * 34.0);
-            let step = |d: NaiveDate, by: i32| {
-                let m0 = d.year() * 12 + d.month0() as i32 + by;
-                NaiveDate::from_ymd_opt(m0.div_euclid(12), m0.rem_euclid(12) as u32 + 1, 1).unwrap()
-            };
-            if prev {
-                if ui::icon_button(ui, &p, Kind::Ghost, "chevron-left", "Previous month").clicked() {
-                    self.p.f.cal_month = step(self.p.f.cal_month, -1);
-                }
-            } else {
-                ui.add_space(42.0);
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add_space(((7.0f32 * 34.0 - 84.0) / 2.0 - 70.0).max(0.0));
-                ui.label(ui::strong(first.format("%B %Y").to_string()));
-            });
-            if next {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui::icon_button(ui, &p, Kind::Ghost, "chevron-right", "Next month").clicked() {
-                        self.p.f.cal_month = step(self.p.f.cal_month, 1);
-                    }
-                });
-            }
-        });
-        let cell = vec2(34.0, 30.0);
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ui.horizontal(|ui| {
-            for d in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] {
-                let (r, _) = ui.allocate_exact_size(cell, Sense::hover());
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, d, FontId::proportional(12.0), p.muted_fg);
-            }
-        });
-        let lead = first.weekday().num_days_from_sunday() as i64;
-        let today = Local::now().date_naive();
-        let (a, b) = (self.p.f.from, self.p.f.to.or(self.p.f.from));
-        for week in 0..6 {
-            ui.horizontal(|ui| {
-                for dow in 0..7 {
-                    let day = first + chrono::Duration::days(week * 7 + dow - lead);
-                    let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
-                    if day.month() != first.month() {
-                        continue;
-                    }
-                    let end = Some(day) == a || Some(day) == b;
-                    let inside = matches!((a, b), (Some(x), Some(y)) if day >= x && day <= y);
-                    let pr = r.shrink2(vec2(0.0, 1.0));
-                    let (fill, fg) = if end {
-                        (p.primary, p.primary_fg)
-                    } else if inside {
-                        (p.accent, p.foreground)
-                    } else if resp.hovered() {
-                        (p.muted, p.foreground)
-                    } else {
-                        (Color32::TRANSPARENT, p.foreground)
-                    };
-                    ui.painter().rect_filled(pr, 6.0, fill);
-                    if day == today && !end {
-                        ui.painter().rect_stroke(pr, 6.0, Stroke::new(1.0, p.control), StrokeKind::Inside);
-                    }
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, day.day().to_string(), FontId::proportional(13.0), fg);
-                    if resp.clicked() {
-                        if self.p.f.cal_pending {
-                            let s = self.p.f.from.unwrap_or(day);
-                            (self.p.f.from, self.p.f.to) = (Some(s.min(day)), Some(s.max(day)));
-                            self.p.f.cal_pending = false;
-                        } else {
-                            (self.p.f.from, self.p.f.to) = (Some(day), None);
-                            self.p.f.cal_pending = true;
-                        }
-                        self.p.view_dirty = true;
-                    }
-                }
-            });
-        }
-    }
-
-    fn status_line(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let p = self.palette;
-        let shown = self.p.view.len();
-        let hit = if self.p.f.active() { format!(" · {shown} match") } else { String::new() };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.set_min_height(24.0);
-            let small = |t: String| RichText::new(t).size(13.0).color(p.muted_fg);
-            if !self.p.note.is_empty() {
-                ui.label(small(self.p.note.clone()));
-            } else if self.p.in_search {
-                if self.p.searching {
-                    ui.add(egui::Spinner::new().size(14.0).color(p.primary));
-                    ui.label(small(format!("Searching all subfolders…  scanned {} · found {}{hit}", self.p.scanned, self.p.entries.len())));
-                    if ui.link(RichText::new("Stop").size(13.0).color(p.primary)).clicked() {
-                        acts.push(Act::Stop);
-                    }
-                } else {
-                    ui.label(small(format!("Search finished  scanned {} · found {}{hit}", self.p.scanned, self.p.entries.len())));
-                }
-                if ui.link(RichText::new("Back to folder").size(13.0).color(p.primary)).clicked() {
-                    acts.push(Act::Back);
-                }
-            } else if self.p.loading {
-                ui.add(egui::Spinner::new().size(14.0).color(p.primary));
-                ui.label(small(format!("Loading… {} so far{hit}", plural(self.p.entries.len(), "item"))));
-            } else {
-                ui.label(small(format!("{}{hit}", plural(self.p.entries.len(), "item"))));
-            }
-        });
-        if self.p.in_search {
-            let mut text = self.p.searched.clone();
-            if self.p.f.from.is_some() || self.p.f.size != SizeFilter::Any {
-                text += " · Date/Size filters also hide folders";
-            }
-            let t = RichText::new(&text).size(12.0).color(p.muted_fg);
-            ui.add(egui::Label::new(t).truncate()).on_hover_text(text);
-        }
-    }
-
     fn table(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let p = self.palette;
         let ctx = ui.ctx().clone();
         let h = ui.available_height().max(160.0);
         let n = self.p.view.len();
+        let search = self.p.in_search;
+        let q = self.p.f.name.trim().to_string();
+        let places = self.places();
+        let mut loc_w = 0.0;
         let sel_count = self.p.view.iter().filter(|&&i| self.p.sel.contains(&self.p.entries[i].path)).count();
         let outer = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12).show(ui, |ui| {
             ui.set_height(h - 2.0);
@@ -624,12 +354,28 @@ impl App {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let w = ui.available_width();
             // narrow panels drop the Modified, then the Size, column so the name keeps room
-            let when_w = if w >= 640.0 { WHEN_W } else { 0.0 };
-            let size_w = if w >= 430.0 { SIZE_W } else { 0.0 };
+            let when_w = if w < 640.0 {
+                0.0
+            } else if search {
+                120.0
+            } else {
+                WHEN_W
+            };
+            let size_w = if w < 430.0 {
+                0.0
+            } else if search {
+                90.0
+            } else {
+                SIZE_W
+            };
+            if search && w >= 560.0 {
+                loc_w = (w * 0.28).min(360.0);
+            }
             // header
             let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
             let name_x = hr.left() + CHECK_W;
             let size_x = hr.right() - when_w - size_w;
+            let loc_x = size_x - loc_w;
             let when_x = hr.right() - when_w;
             let hid = ui.scope_id().with("hdr");
             let all = ui.interact(Rect::from_min_size(hr.min, vec2(CHECK_W, 40.0)), hid.with("all"), Sense::click());
@@ -642,7 +388,8 @@ impl App {
                 }
             }
             for (k, label, x0, x1, right) in [
-                (SortKey::Name, "Name", name_x, size_x, false),
+                (SortKey::Name, "Name", name_x, loc_x, false),
+                (SortKey::Location, "Location", loc_x, size_x, false),
                 (SortKey::Size, "Size", size_x, when_x, true),
                 (SortKey::Modified, "Modified", when_x, hr.right(), false),
             ] {
@@ -668,37 +415,7 @@ impl App {
             ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0, p.border));
 
             if n == 0 {
-                if !self.p.loading && !self.p.searching {
-                    let rect = ui.available_rect_before_wrap();
-                    let (title, desc) = if !self.p.entries.is_empty() {
-                        ("No matches", "")
-                    } else if self.p.in_search {
-                        ("Nothing found", "")
-                    } else {
-                        ("This folder is empty", "Drop files or folders here, or use New.")
-                    };
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(pos2(rect.center().x, rect.top() + 70.0), Vec2::splat(48.0)),
-                        12.0,
-                        p.muted,
-                    );
-                    icon("folder", 24.0, p.muted_fg)
-                        .paint_at(ui, Rect::from_center_size(pos2(rect.center().x, rect.top() + 70.0), Vec2::splat(24.0)));
-                    ui.painter().text(
-                        pos2(rect.center().x, rect.top() + 112.0),
-                        Align2::CENTER_CENTER,
-                        title,
-                        FontId::new(16.0, crate::theme::semibold()),
-                        p.foreground,
-                    );
-                    ui.painter().text(
-                        pos2(rect.center().x, rect.top() + 136.0),
-                        Align2::CENTER_CENTER,
-                        desc,
-                        FontId::proportional(14.0),
-                        p.muted_fg,
-                    );
-                }
+                self.list_empty(ui, acts);
                 return None;
             }
 
@@ -706,8 +423,6 @@ impl App {
             if let Some(y) = self.p.scroll_set.take() {
                 sa = sa.vertical_scroll_offset(y);
             }
-            let rows_h = ui.available_height();
-            let _ = rows_h;
             let out = sa.show_rows(ui, ROW_H, n, |ui, range| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let pos = ctx.input(|i| i.pointer.hover_pos());
@@ -728,36 +443,49 @@ impl App {
                     let ix = rect.left() + CHECK_W + 8.0;
                     icon(if e.is_dir { "folder" } else { icon_for(&e.name) }, 18.0, p.muted_fg)
                         .paint_at(ui, Rect::from_center_size(pos2(ix + 9.0, rect.center().y), Vec2::splat(18.0)));
-                    let nw = (size_x - (ix + 28.0) - 12.0).max(40.0);
-                    let g = text_galley(ui, &e.name, FontId::proportional(14.0), p.foreground, nw);
-                    if self.p.in_search {
-                        let sub = text_galley(ui, &format!("/{}", dir_of(&e.path)), FontId::proportional(12.0), p.muted_fg, nw);
+                    let nw = (loc_x - (ix + 28.0) - 12.0).max(40.0);
+                    let g = name_galley(ui.painter(), &e.name, &q, 14.0, p.foreground, nw);
+                    if search && loc_w == 0.0 {
+                        // too narrow for a column: the location goes under the name
+                        let sub = text_galley(ui, &places.of(&e.path), FontId::proportional(12.0), p.muted_fg, nw);
                         let total = g.size().y + sub.size().y;
                         ui.painter().galley(pos2(ix + 28.0, rect.center().y - total / 2.0), g.clone(), p.foreground);
                         ui.painter().galley(pos2(ix + 28.0, rect.center().y - total / 2.0 + g.size().y), sub, p.muted_fg);
                     } else {
                         ui.painter().galley(pos2(ix + 28.0, rect.center().y - g.size().y / 2.0), g.clone(), p.foreground);
                     }
+                    if loc_w > 0.0 {
+                        let font = FontId::proportional(13.0);
+                        let t = middle(ui.painter(), &places.of(&e.path), &font, loc_w - 16.0);
+                        let l = ui.painter().layout_no_wrap(t, font, p.muted_fg);
+                        ui.painter().galley(pos2(loc_x + 8.0, rect.center().y - l.size().y / 2.0), l, p.muted_fg);
+                    }
                     if !e.is_dir && size_w > 0.0 {
                         let s = text_galley(ui, &fmt_size(e.size), FontId::proportional(14.0), p.muted_fg, size_w - 16.0);
                         ui.painter().galley(pos2(when_x - 16.0 - s.size().x, rect.center().y - s.size().y / 2.0), s, p.muted_fg);
                     }
                     if when_w > 0.0 {
-                        let d = text_galley(ui, &fmt_date(e.modified), FontId::proportional(14.0), p.muted_fg, when_w - 16.0);
+                        let when = fmt_date(e.modified);
+                        let when = if search { when.rsplit_once(", ").map_or(when.as_str(), |(d, _)| d) } else { &when };
+                        let d = text_galley(ui, when, FontId::proportional(14.0), p.muted_fg, when_w - 16.0);
                         ui.painter().galley(pos2(when_x + 8.0, rect.center().y - d.size().y / 2.0), d, p.muted_fg);
                     }
                 }
             });
-            Some((out.inner_rect, out.state.clamped_offset().y, name_x))
+            let off = out.state.clamped_offset().y;
+            (self.p.off, self.p.view_h) = (off, out.inner_rect.height());
+            let loc = (loc_w > 0.0).then_some((loc_x, loc_x + loc_w));
+            Some((out.inner_rect, off, name_x, loc))
         });
-        let Some((inner, off, name_x)) = outer.inner else {
+        let Some((inner, off, name_x, loc)) = outer.inner else {
             return;
         };
-        self.table_input(ui, inner, off, name_x, acts);
+        self.table_input(ui, inner, off, name_x, loc, acts);
     }
 
     /// Everything pointer-driven in the table: select, shift/ctrl select, double-click, marquee, drag-move, context menu.
-    fn table_input(&mut self, ui: &mut Ui, inner: Rect, off: f32, name_x: f32, acts: &mut Vec<Act>) {
+    #[allow(clippy::too_many_arguments)]
+    fn table_input(&mut self, ui: &mut Ui, inner: Rect, off: f32, name_x: f32, loc: Option<(f32, f32)>, acts: &mut Vec<Act>) {
         let p = self.palette;
         let ctx = ui.ctx().clone();
         let mut hit = inner;
@@ -771,6 +499,19 @@ impl App {
         let path_at = |s: &App, i: usize| s.p.entries[s.p.view[i]].path.clone();
         let mods = ctx.input(|i| i.modifiers);
 
+        // the Location column is a link to the folder that holds the file
+        if let Some((x0, x1)) = loc
+            && let Some(pos) = r.hover_pos()
+            && pos.x >= x0
+            && pos.x < x1
+            && let Some(i) = row_at(pos)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if r.clicked() {
+                acts.push(Act::Reveal(path_at(self, i)));
+                return;
+            }
+        }
         if (r.clicked() || r.secondary_clicked())
             && let Some(pos) = r.interact_pointer_pos()
         {
@@ -904,6 +645,15 @@ impl App {
 
         // right-click menu
         self.ctx_menu(&r, acts);
+
+        if let Some(i) = r.hover_pos().and_then(row_at)
+            && self.drag.is_none()
+            && !egui::Popup::is_any_open(&ctx)
+        {
+            let e = self.p.entries[self.p.view[i]].clone();
+            let tip = if self.p.in_search { format!("{}\n{}", e.name, self.places().of(&e.path)) } else { e.name };
+            r.on_hover_text_at_pointer(tip);
+        }
     }
 
     pub(crate) fn ctx_menu(&mut self, r: &egui::Response, acts: &mut Vec<Act>) {

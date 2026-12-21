@@ -69,6 +69,7 @@ pub const KIND_EXT: &[(&str, &[&str])] = &[
     ("video", &["mp4", "mov", "mkv", "webm", "avi"]),
     ("audio", &["mp3", "wav", "flac", "ogg", "m4a"]),
     ("archive", &["zip", "rar", "7z", "tar", "gz", "tgz"]),
+    ("code", &["rs", "js", "ts", "tsx", "jsx", "py", "php", "sh", "html", "css", "java", "kt", "c", "cpp", "go"]),
     ("document", &["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "json", "odt", "rtf"]),
 ];
 pub fn kind_of(n: &str) -> &'static str {
@@ -281,6 +282,8 @@ impl Sink {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SortKey {
+    Relevance,
+    Location,
     Name,
     Size,
     Modified,
@@ -291,6 +294,7 @@ pub enum SizeFilter {
     Small,
     Medium,
     Large,
+    Huge,
 }
 
 pub struct Cur {
@@ -342,7 +346,10 @@ pub struct Drag {
 /// The filter row: name, extensions, size, date range, plus the date picker's own state.
 pub struct Filters {
     pub name: String,
+    /// Extensions typed by hand in the Type menu.
     pub kind: String,
+    /// Categories ticked in the Type menu (keys of `KIND_EXT`).
+    pub cats: Vec<&'static str>,
     pub size: SizeFilter,
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
@@ -355,6 +362,7 @@ impl Default for Filters {
         Self {
             name: String::new(),
             kind: String::new(),
+            cats: vec![],
             size: SizeFilter::Any,
             from: None,
             to: None,
@@ -365,13 +373,20 @@ impl Default for Filters {
 }
 
 impl Filters {
+    /// Ticked categories plus typed extensions: lowercase, without the dot.
+    pub fn types(&self) -> Vec<String> {
+        let typed = self.kind.to_lowercase();
+        let typed = typed.split(|c: char| c == ',' || c.is_whitespace()).map(|t| t.trim_start_matches('.'));
+        self.cats.iter().copied().chain(typed).filter(|t| !t.is_empty()).map(String::from).collect()
+    }
+
     /// Clear every filter; the calendar keeps showing the month the user was on.
     pub fn reset(&mut self) {
         *self = Self { cal_month: self.cal_month, ..Self::default() };
     }
 
     pub fn active(&self) -> bool {
-        !self.name.is_empty() || !self.kind.is_empty() || self.from.is_some() || self.size != SizeFilter::Any
+        !self.name.is_empty() || !self.types().is_empty() || self.from.is_some() || self.size != SizeFilter::Any
     }
 }
 
@@ -390,7 +405,6 @@ pub struct Pane {
     pub searching: bool,
     pub scanned: u64,
     pub run: u64,
-    pub exts: HashMap<String, usize>,
     pub f: Filters,
     pub note: String,
     pub error: Option<(String, String)>,
@@ -399,6 +413,17 @@ pub struct Pane {
     pub gen_: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Where the current search looked, for the status line.
     pub searched: String,
+    /// Search results start as a list; the grid is a choice of its own.
+    pub search_cards: bool,
+    pub query: String,
+    pub stopped_at: Option<usize>,
+    pub started: Option<std::time::Instant>,
+    pub took: f32,
+    /// A file to scroll to once its folder has loaded.
+    pub reveal: Option<String>,
+    /// Scroll position and height of the list, for keyboard navigation.
+    pub off: f32,
+    pub view_h: f32,
     pub back: Vec<(String, String)>,
     pub fwd: Vec<(String, String)>,
     /// The other tabs of this panel (this struct is the current one) and the current tab's position among all.
@@ -439,7 +464,14 @@ impl Default for Pane {
             searching: false,
             scanned: 0,
             run: 0,
-            exts: HashMap::new(),
+            search_cards: false,
+            query: String::new(),
+            stopped_at: None,
+            started: None,
+            took: 0.0,
+            reveal: None,
+            off: 0.0,
+            view_h: 0.0,
             f: Filters::default(),
             note: String::new(),
             error: None,
@@ -755,13 +787,16 @@ impl App {
         self.p.view.clear();
         self.p.sel.clear();
         self.p.anchor = None;
-        self.p.exts.clear();
         self.p.error = None;
         self.p.note.clear();
         self.p.in_search = false;
         self.p.searching = false;
         self.p.scanned = 0;
         self.p.loading = true;
+        self.p.reveal = None;
+        if matches!(self.p.sort_key, SortKey::Relevance | SortKey::Location) {
+            (self.p.sort_key, self.p.sort_asc) = (SortKey::Name, true);
+        }
         self.p.f.reset(); // a fresh folder starts with fresh filters, like the old interface
         let op = match self.op_pub(id) {
             Ok((op, _)) => op,
@@ -800,15 +835,8 @@ impl App {
         let (id, path) = (c.id.clone(), c.path.clone());
         let name = self.p.f.name.trim().to_lowercase();
         let mut wanted: Vec<String> = vec![];
-        for t in self
-            .p
-            .f
-            .kind
-            .to_lowercase()
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .map(|t| t.trim_start_matches('.'))
-            .filter(|t| !t.is_empty())
-        {
+        for t in &self.p.f.types() {
+            let t = t.as_str();
             let group = KIND_EXT.iter().find(|(k, _)| *k == t || *k == t.trim_end_matches('s'));
             match group {
                 Some((_, x)) => wanted.extend(x.iter().map(|s| s.to_string())),
@@ -819,23 +847,22 @@ impl App {
         wanted.sort();
         wanted.dedup();
         if name.is_empty() && wanted.is_empty() {
-            self.p.note = "Type a name and/or an extension (e.g. php, sh) first, then search all subfolders.".into();
+            self.p.note = "Type a name or pick a type first, then search.".into();
             return;
         }
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
         };
         let local = self.local_dir();
-        let mut searched = format!("Searched in {}", self.location());
-        if !wanted.is_empty() {
-            searched += &format!(" · files only (.{}), folders are excluded", wanted.join(", ."));
-        }
-        self.p.searched = searched;
+        self.p.searched = self.location();
+        self.p.query = self.p.f.name.trim().to_string();
+        self.p.stopped_at = None;
+        self.p.started = Some(std::time::Instant::now());
+        (self.p.sort_key, self.p.sort_asc) = (SortKey::Relevance, true);
         self.p.run = next_run();
         let me = self.p.run;
         self.p.entries.clear();
         self.p.sel.clear();
-        self.p.exts.clear();
         self.p.error = None;
         self.p.note.clear();
         self.p.in_search = true;
@@ -877,7 +904,14 @@ impl App {
         });
     }
 
+    fn finish_clock(&mut self) {
+        if let Some(t) = self.p.started.take() {
+            self.p.took = t.elapsed().as_secs_f32();
+        }
+    }
+
     pub fn stop_search(&mut self) {
+        self.finish_clock();
         self.p.run = next_run();
         self.p.searching = false;
         self.stop_list();
@@ -885,12 +919,6 @@ impl App {
 
     fn add_entries(&mut self, batch: Vec<Entry>) {
         for e in batch {
-            if !e.is_dir {
-                let x = ext_of(&e.name);
-                if !x.is_empty() {
-                    *self.p.exts.entry(x).or_default() += 1;
-                }
-            }
             self.p.entries.push(e);
         }
         self.p.view_dirty = true;
@@ -1181,13 +1209,18 @@ impl App {
                 a.add_entries(batch);
                 if a.p.entries.len() >= MAX_HITS {
                     a.stop_search();
-                    a.p.searched += &format!(" · stopped at {MAX_HITS} results, narrow the search");
+                    a.p.stopped_at = Some(MAX_HITS);
                 }
             }),
             Msg::ListDone { run, res } => self.in_run(run, |a| {
                 a.p.loading = false;
                 a.p.searching = false;
                 a.p.view_dirty = true;
+                a.finish_clock();
+                if let Some(path) = a.p.reveal.take() {
+                    a.rebuild_view();
+                    a.scroll_to(a.p.view.iter().position(|&i| a.p.entries[i].path == path));
+                }
                 if let Err(e) = res {
                     a.p.error = Some((if a.p.in_search { "Search failed" } else { "Couldn't load this folder" }.into(), e));
                 }
@@ -1445,6 +1478,23 @@ impl App {
         }
         if cmd(ctx, Key::L) {
             self.edit_path();
+        }
+        if !self.cards_on() {
+            let step = if key(ctx, Modifiers::NONE, Key::ArrowDown) {
+                1
+            } else if key(ctx, Modifiers::NONE, Key::ArrowUp) {
+                -1
+            } else {
+                0
+            };
+            if step != 0 {
+                self.move_selection(step);
+            }
+        }
+        if self.p.in_search && self.p.sel.len() == 1 && key(ctx, Modifiers::COMMAND, Key::Enter) {
+            let path = self.selected().remove(0).path;
+            self.reveal(&path);
+            return;
         }
         if cmd(ctx, Key::A) {
             self.p.sel = self.p.view.iter().map(|&i| self.p.entries[i].path.clone()).collect();
@@ -1726,7 +1776,8 @@ impl App {
                 go = Some(Some("/".into()));
             }
             // a long path keeps its last folders; "…" goes to the one above them
-            let room = ui.available_width() - if self.panes.len() > 1 { 40.0 } else { 340.0 };
+            let tail = if self.p.in_search { 130.0 } else { 0.0 }; // "Search results"
+            let room = ui.available_width() - tail - if self.panes.len() > 1 { 40.0 } else { 340.0 };
             let width = |s: &str| s.chars().count() as f32 * 7.5 + 26.0;
             let (mut first, mut used) = (parts.len(), 40.0);
             while first > 0 && (first == parts.len() || used + width(&parts[first - 1]) < room) {
@@ -1763,6 +1814,10 @@ impl App {
                 self.browse(&id, &path);
             }
             None => {}
+        }
+        if self.p.in_search {
+            sep(ui);
+            ui.label(RichText::new("Search results").color(p.foreground));
         }
         if edit && self.cur_i == self.active {
             self.edit_path();

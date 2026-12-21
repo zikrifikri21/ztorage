@@ -102,7 +102,8 @@ pub fn paint_folder(g: &Painter, r: Rect, l: Look, color: Color32, name: &str, s
     }
 }
 
-fn paint_file(g: &Painter, r: Rect, l: Look, name: &str, sub: &str, p: &Palette, thumb: Option<egui::TextureHandle>) {
+#[allow(clippy::too_many_arguments)]
+fn paint_file(g: &Painter, r: Rect, l: Look, name: &str, q: &str, sub: &str, p: &Palette, thumb: Option<egui::TextureHandle>) {
     let Look { t, lift, sel, .. } = l;
     let r = r.translate(vec2(0.0, -lift * 0.35 * t));
     if t > 0.0 {
@@ -128,7 +129,7 @@ fn paint_file(g: &Painter, r: Rect, l: Look, name: &str, sub: &str, p: &Palette,
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         g.image(t.id(), Rect::from_center_size(area.center(), fit), uv, Color32::WHITE);
     }
-    let ng = text(g, name, FontId::proportional(14.0), p.foreground, r.width() - 24.0);
+    let ng = crate::filters::name_galley(g, name, q, 14.0, p.foreground, r.width() - 24.0);
     let sg = text(g, sub, FontId::proportional(12.5), p.muted_fg, r.width() - 24.0);
     g.galley(pos2(r.center().x - ng.size().x / 2.0, r.top() + r.height() * 0.62), ng.clone(), p.foreground);
     g.galley(pos2(r.center().x - sg.size().x / 2.0, r.top() + r.height() * 0.62 + ng.size().y + 2.0), sg, p.muted_fg);
@@ -153,11 +154,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let n = self.p.view.len();
         if n == 0 {
-            if !self.p.loading && !self.p.searching {
-                let msg = if !self.p.entries.is_empty() { "No matches" } else { "This folder is empty" };
-                ui.add_space(60.0);
-                ui.vertical_centered(|ui| ui.label(crate::ui::muted(&p, msg)));
-            }
+            self.list_empty(ui, acts);
             return;
         }
         let (cw, lift) = (self.settings.card_w, self.settings.lift);
@@ -169,6 +166,7 @@ impl App {
         let dragging = self.drag.is_some();
         let conn = self.p.cur.as_ref().map(|c| c.id.clone()).unwrap_or_default();
         let local = self.local_dir();
+        let (q, places) = (self.p.f.name.trim().to_string(), self.places());
         let mut need: Vec<(String, String)> = vec![]; // folders whose contents we haven't peeked at yet
         let mut hits: Vec<(usize, Rect, egui::Response)> = vec![];
         let mut sa = ScrollArea::vertical().auto_shrink([false, false]);
@@ -214,8 +212,14 @@ impl App {
                         paint_folder(ui.painter(), r, Look { t, lift, sel, drop, papers: seen.unwrap_or(0) }, color, &e.name, &sub, &p);
                     } else {
                         let thumb = local.as_deref().filter(|_| ui.is_rect_visible(r)).and_then(|d| self.thumb(d, &e));
-                        paint_file(ui.painter(), r, Look { t, lift, sel, drop: false, papers: 0 }, &e.name, &fmt_size(e.size), &p, thumb);
+                        let sub = if self.p.in_search { places.of(&e.path) } else { fmt_size(e.size) };
+                        paint_file(ui.painter(), r, Look { t, lift, sel, drop: false, papers: 0 }, &e.name, &q, &sub, &p, thumb);
                     }
+                    let resp = if self.p.in_search && !dragging {
+                        resp.on_hover_text(format!("{}\n{}", e.name, places.of(&e.path)))
+                    } else {
+                        resp
+                    };
                     hits.push((vi, r, resp));
                 }
             }
