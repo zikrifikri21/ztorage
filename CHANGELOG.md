@@ -5,6 +5,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+The desktop app can now stand in for File Explorer on local folders.
+
+### Added
+- This PC: drives and known folders are listed automatically, with tabs for several locations.
+- Explorer habits: Ctrl+C/X/V, F2, Delete to the Recycle Bin, Open with, Properties, Show in Explorer, Open in terminal, drag and drop to and from Explorer.
+- Windows integration: thumbnails, the native context menu, ZIP compress and extract, and an opt-in setting to open folders with Ztorage.
+- Search: results as a list with a Location column, highlighted matches and sorting by relevance; click a location to jump to the file.
+- Filters: file types (multi-select), date range with a calendar, size ranges, removable chips and "Clear all".
+- Selection: drag a box to select and click empty space to clear it, in card view too.
+
+### Changed
+- Local folders use a faster native search.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

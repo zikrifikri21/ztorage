@@ -1,6 +1,6 @@
 [package]
 name = "ztorage-ffi"
-version = "0.3.0"
+version = "0.4.0"
 description = "UniFFI bindings of ztorage-core for the Android (Kotlin) app."
 authors = ["Ztorage contributors"]
 license = "MIT"
