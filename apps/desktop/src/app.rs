@@ -357,6 +357,11 @@ pub struct Filters {
     pub cal_pending: bool,
 }
 
+/// First day of the month before `d`: the left of the two calendar months.
+pub fn month_before(d: NaiveDate) -> NaiveDate {
+    (d.with_day(1).unwrap() - chrono::Duration::days(1)).with_day(1).unwrap()
+}
+
 impl Default for Filters {
     fn default() -> Self {
         Self {
@@ -366,7 +371,7 @@ impl Default for Filters {
             size: SizeFilter::Any,
             from: None,
             to: None,
-            cal_month: chrono::Local::now().date_naive().with_day(1).unwrap(),
+            cal_month: month_before(chrono::Local::now().date_naive()),
             cal_pending: false,
         }
     }

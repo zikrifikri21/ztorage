@@ -130,7 +130,8 @@ fn paint_file(g: &Painter, r: Rect, l: Look, name: &str, q: &str, sub: &str, p: 
         g.image(t.id(), Rect::from_center_size(area.center(), fit), uv, Color32::WHITE);
     }
     let ng = crate::filters::name_galley(g, name, q, 14.0, p.foreground, r.width() - 24.0);
-    let sg = text(g, sub, FontId::proportional(12.5), p.muted_fg, r.width() - 24.0);
+    let small = FontId::proportional(12.5);
+    let sg = text(g, &crate::filters::middle(g, sub, &small, r.width() - 24.0), small.clone(), p.muted_fg, r.width() - 24.0);
     g.galley(pos2(r.center().x - ng.size().x / 2.0, r.top() + r.height() * 0.62), ng.clone(), p.foreground);
     g.galley(pos2(r.center().x - sg.size().x / 2.0, r.top() + r.height() * 0.62 + ng.size().y + 2.0), sg, p.muted_fg);
     if sel {

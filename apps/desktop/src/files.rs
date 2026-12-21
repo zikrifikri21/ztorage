@@ -214,14 +214,22 @@ impl App {
                 Act::ClearSel => self.p.sel.clear(),
                 Act::Deep => self.deep_search(),
                 Act::Rescan => {
-                    if self.p.in_search && (!self.p.f.name.trim().is_empty() || !self.p.f.types().is_empty()) {
-                        self.deep_search();
+                    if self.p.in_search {
+                        if self.p.f.name.trim().is_empty() && self.p.f.types().is_empty() {
+                            self.refresh_force(); // nothing left to search for
+                        } else {
+                            self.deep_search();
+                        }
                     }
                 }
                 Act::WholeDrive => self.search_whole_drive(),
                 Act::Reveal(path) => self.reveal(&path),
                 Act::ClearFilters => {
                     self.p.f.reset();
+                    // among search results the name is the search itself, not one of the filters
+                    if self.p.in_search {
+                        self.p.f.name = self.p.query.clone();
+                    }
                     self.p.view_dirty = true;
                 }
                 Act::Sort(k) => {

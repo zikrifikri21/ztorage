@@ -285,7 +285,7 @@ impl App {
                     if ui::button(ui, &p, Kind::Ghost, None, t).clicked() {
                         (self.p.f.from, self.p.f.to) = (from, from.map(|_| today));
                         self.p.f.cal_pending = false;
-                        self.p.f.cal_month = today.with_day(1).unwrap();
+                        self.p.f.cal_month = month_before(today);
                         self.p.view_dirty = true;
                     }
                 }
