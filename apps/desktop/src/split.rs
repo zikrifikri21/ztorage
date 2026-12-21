@@ -81,6 +81,7 @@ impl App {
             ui.scope_builder(UiBuilder::new().max_rect(*r).id_salt(("pane", i)), |col| {
                 col.shrink_clip_rect(*r);
                 self.visit(i, |a| {
+                    a.tab_bar(col);
                     if a.p.cur.is_some() {
                         a.files_view(col)
                     } else if split {

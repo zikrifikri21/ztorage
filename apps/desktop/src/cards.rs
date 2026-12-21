@@ -102,7 +102,7 @@ pub fn paint_folder(g: &Painter, r: Rect, l: Look, color: Color32, name: &str, s
     }
 }
 
-fn paint_file(g: &Painter, r: Rect, l: Look, name: &str, sub: &str, p: &Palette) {
+fn paint_file(g: &Painter, r: Rect, l: Look, name: &str, sub: &str, p: &Palette, thumb: Option<egui::TextureHandle>) {
     let Look { t, lift, sel, .. } = l;
     let r = r.translate(vec2(0.0, -lift * 0.35 * t));
     if t > 0.0 {
@@ -119,6 +119,15 @@ fn paint_file(g: &Painter, r: Rect, l: Look, name: &str, sub: &str, p: &Palette)
         FontId::new(12.0, crate::theme::semibold()),
         Color32::WHITE,
     );
+    if let Some(t) = thumb {
+        // over the badge, filling the part of the tile above the name
+        let area = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.right() - 8.0, r.top() + r.height() * 0.62 - 4.0));
+        let size = t.resolution_vec2();
+        let fit = size * (area.width() / size.x).min(area.height() / size.y);
+        g.rect_filled(area, 6, p.card);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        g.image(t.id(), Rect::from_center_size(area.center(), fit), uv, Color32::WHITE);
+    }
     let ng = text(g, name, FontId::proportional(14.0), p.foreground, r.width() - 24.0);
     let sg = text(g, sub, FontId::proportional(12.5), p.muted_fg, r.width() - 24.0);
     g.galley(pos2(r.center().x - ng.size().x / 2.0, r.top() + r.height() * 0.62), ng.clone(), p.foreground);
@@ -159,6 +168,7 @@ impl App {
         let rows = n.div_ceil(cols);
         let dragging = self.drag.is_some();
         let conn = self.p.cur.as_ref().map(|c| c.id.clone()).unwrap_or_default();
+        let local = self.local_dir();
         let mut need: Vec<(String, String)> = vec![]; // folders whose contents we haven't peeked at yet
         let mut hits: Vec<(usize, Rect, egui::Response)> = vec![];
         let mut sa = ScrollArea::vertical().auto_shrink([false, false]);
@@ -175,7 +185,7 @@ impl App {
                     if vi >= n {
                         break;
                     }
-                    let e = &self.p.entries[self.p.view[vi]];
+                    let e = self.p.entries[self.p.view[vi]].clone();
                     let r =
                         Rect::from_min_size(pos2(rr.left() + col as f32 * cell + (cell - cw) / 2.0, rr.top() + lift + 10.0), vec2(cw, ch));
                     let resp = ui.interact(r, ui.scope_id().with(("card", &e.path)), Sense::click_and_drag());
@@ -197,7 +207,8 @@ impl App {
                         };
                         paint_folder(ui.painter(), r, Look { t, lift, sel, drop, papers: seen.unwrap_or(0) }, color, &e.name, &sub, &p);
                     } else {
-                        paint_file(ui.painter(), r, Look { t, lift, sel, drop: false, papers: 0 }, &e.name, &fmt_size(e.size), &p);
+                        let thumb = local.as_deref().filter(|_| ui.is_rect_visible(r)).and_then(|d| self.thumb(d, &e));
+                        paint_file(ui.painter(), r, Look { t, lift, sel, drop: false, papers: 0 }, &e.name, &fmt_size(e.size), &p, thumb);
                     }
                     hits.push((vi, r, resp));
                 }
@@ -239,6 +250,10 @@ impl App {
                     self.p.sel = [path.clone()].into();
                     self.p.anchor = Some(path.clone());
                 }
+            }
+            if r.middle_clicked() && self.p.entries[self.p.view[*vi]].is_dir {
+                self.new_tab(Some((conn.clone(), to_abs(&path))), false);
+                return;
             }
             if r.double_clicked() {
                 let e = self.p.entries[self.p.view[*vi]].clone();

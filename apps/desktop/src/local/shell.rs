@@ -13,6 +13,72 @@ pub use imp::{
     drag_out, is_default_folder_handler, open, open_terminal, open_with, properties, reveal_in_explorer, set_default_folder_handler,
 };
 
+/// The window that owns the mouse or has focus (call on the UI thread).
+#[cfg(windows)]
+pub fn window() -> isize {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture};
+    // SAFETY: plain queries for this thread's windows.
+    unsafe {
+        let w = GetCapture();
+        if w.is_invalid() { GetActiveWindow().0 as isize } else { w.0 as isize }
+    }
+}
+
+/// Mouse position in physical screen pixels.
+#[cfg(windows)]
+pub fn cursor_position() -> (i32, i32) {
+    let mut p = Default::default();
+    // SAFETY: valid out pointer.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+/// True while the left button is held with the pointer outside this window's content.
+#[cfg(windows)]
+pub fn pointer_outside_window() -> bool {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let (hwnd, (x, y)) = (HWND(window() as *mut _), cursor_position());
+    let (mut p, mut r) = (POINT { x, y }, RECT::default());
+    // SAFETY: valid pointers; a stale window handle only makes the calls fail.
+    unsafe {
+        GetKeyState(VK_LBUTTON.0.into()) < 0
+            && ScreenToClient(hwnd, &mut p).as_bool()
+            && GetClientRect(hwnd, &mut r).is_ok()
+            && (p.x < 0 || p.y < 0 || p.x >= r.right || p.y >= r.bottom)
+    }
+}
+
+/// Mouse position in this window, in physical pixels. Unlike the toolkit's, it is current during a drag from outside.
+#[cfg(windows)]
+pub fn cursor_in_window() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    let (x, y) = cursor_position();
+    let mut p = POINT { x, y };
+    // SAFETY: valid pointer; without a window the call just fails.
+    unsafe { ScreenToClient(HWND(window() as *mut _), &mut p) }.as_bool().then_some((p.x, p.y))
+}
+
+#[cfg(not(windows))]
+pub fn cursor_in_window() -> Option<(i32, i32)> {
+    None
+}
+#[cfg(not(windows))]
+pub fn window() -> isize {
+    0
+}
+#[cfg(not(windows))]
+pub fn cursor_position() -> (i32, i32) {
+    (0, 0)
+}
+#[cfg(not(windows))]
+pub fn pointer_outside_window() -> bool {
+    false
+}
+
 /// The first argument after the program name that is an existing folder. Pass `std::env::args_os()`.
 pub fn startup_dir(args: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
     args.into_iter().skip(1).find_map(|arg| {

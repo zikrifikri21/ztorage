@@ -1,7 +1,9 @@
 //! The file list: toolbar, filters, virtualized table, marquee selection, drag-move and OS drag-and-drop.
 use crate::{
     app::*,
+    explorer::Cmd,
     icons::icon,
+    local::shell,
     ui::{self, Kind},
 };
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
@@ -41,6 +43,7 @@ pub(crate) enum Act {
     Sort(SortKey),
     Stop,
     Back,
+    Do(Cmd),
 }
 
 fn text_galley(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
@@ -196,7 +199,8 @@ impl App {
                     }
                 }
                 Act::Rename => self.ask_rename(),
-                Act::Delete => self.ask_delete(),
+                Act::Delete => self.ask_delete(false),
+                Act::Do(c) => self.command(c),
                 Act::ClearSel => self.p.sel.clear(),
                 Act::Deep => self.deep_search(),
                 Act::ClearFilters => {
@@ -243,6 +247,9 @@ impl App {
                 }
                 if menu_item(ui, &p, "folder-up", "Upload folder…", "", true, false) {
                     acts.push(Act::UploadDir);
+                }
+                if self.local_dir().is_some() && menu_item(ui, &p, "file", "Paste", "Ctrl V", true, false) {
+                    acts.push(Act::Do(Cmd::Paste));
                 }
             });
             if ui::icon_button(ui, &p, Kind::Outline, "refresh", "Refresh").clicked() {
@@ -595,6 +602,14 @@ impl App {
                 ui.label(small(format!("{}{hit}", plural(self.p.entries.len(), "item"))));
             }
         });
+        if self.p.in_search {
+            let mut text = self.p.searched.clone();
+            if self.p.f.from.is_some() || self.p.f.size != SizeFilter::Any {
+                text += " · Date/Size filters also hide folders";
+            }
+            let t = RichText::new(&text).size(12.0).color(p.muted_fg);
+            ui.add(egui::Label::new(t).truncate()).on_hover_text(text);
+        }
     }
 
     fn table(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
@@ -792,6 +807,15 @@ impl App {
                 None => {}
             }
         }
+        if r.middle_clicked()
+            && let Some(i) = r.interact_pointer_pos().and_then(row_at)
+            && self.p.entries[self.p.view[i]].is_dir
+            && let Some(id) = self.p.cur.as_ref().map(|c| c.id.clone())
+        {
+            let path = to_abs(&path_at(self, i));
+            self.new_tab(Some((id, path)), false);
+            return;
+        }
         if r.double_clicked()
             && let Some(i) = r.interact_pointer_pos().and_then(row_at)
         {
@@ -884,31 +908,59 @@ impl App {
 
     pub(crate) fn ctx_menu(&mut self, r: &egui::Response, acts: &mut Vec<Act>) {
         let p = self.palette;
+        let local = self.local_dir().is_some();
+        // Shift+right-click goes straight to the menu of Windows
+        if local && r.secondary_clicked() && r.ctx.input(|i| i.modifiers.shift) {
+            acts.push(Act::Do(Cmd::More));
+            return;
+        }
         egui::Popup::context_menu(r).show(|ui| {
             let (one, any) = (self.p.sel.len() == 1, !self.p.sel.is_empty());
-            if menu_item(ui, &p, "eye", "Open", "", one, false) {
-                let e = self.selected().remove(0);
-                self.open_entry(e);
-            }
-            if menu_item(ui, &p, "download", "Download", "", any, false) {
-                acts.push(Act::Download);
-            }
-            if menu_item(ui, &p, "pencil", "Rename", "F2", one, false) {
-                acts.push(Act::Rename);
-            }
-            if menu_item(ui, &p, "trash-2", "Delete", "Del", any, true) {
-                acts.push(Act::Delete);
-            }
-            ui.separator();
-            if menu_item(ui, &p, "folder-plus", "New folder", "", true, false) {
-                acts.push(Act::NewFolder);
-            }
-            if menu_item(ui, &p, "upload", "Upload files…", "", true, false) {
-                acts.push(Act::UploadFiles);
-            }
-            if menu_item(ui, &p, "folder-up", "Upload folder…", "", true, false) {
-                acts.push(Act::UploadDir);
-            }
+            let dir = one && self.p.entries.iter().any(|e| e.is_dir && self.p.sel.contains(&e.path));
+            let zip = self.p.sel.iter().any(|s| ext_of(s) == "zip");
+            // actions run after the list is drawn: opening a folder here would pull the rows from under the caller
+            let mut item = |ui: &mut Ui, ico: &str, label: &str, key: &str, on: bool, act: Act| {
+                if menu_item(ui, &p, ico, label, key, on, matches!(act, Act::Delete)) {
+                    acts.push(act);
+                }
+            };
+            // as tall as the window allows, so the popup moves up instead of squeezing the list
+            let tall = (ui.ctx().content_rect().height() - 40.0).max(200.0);
+            ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                item(ui, "eye", "Open", "Enter", one, Act::Do(Cmd::Open));
+                if local {
+                    if dir {
+                        item(ui, "plus", "Open in new tab", "", true, Act::Do(Cmd::NewTab));
+                    } else {
+                        item(ui, "file", "Open with…", "", one, Act::Do(Cmd::OpenWith));
+                        item(ui, "search", "Preview", "", one, Act::Do(Cmd::Preview));
+                    }
+                    ui.separator();
+                    item(ui, "file", "Cut", "Ctrl X", any, Act::Do(Cmd::Cut));
+                    item(ui, "file", "Copy", "Ctrl C", any, Act::Do(Cmd::Copy));
+                    item(ui, "file", "Paste", "Ctrl V", true, Act::Do(Cmd::Paste));
+                }
+                item(ui, "download", "Download", "", any, Act::Download);
+                item(ui, "pencil", "Rename", "F2", one, Act::Rename);
+                item(ui, "trash-2", "Delete", "Del", any, Act::Delete);
+                ui.separator();
+                item(ui, "folder-plus", "New folder", "", true, Act::NewFolder);
+                if local {
+                    item(ui, "file-zip", "Compress to ZIP", "", any, Act::Do(Cmd::Compress));
+                    if zip {
+                        item(ui, "folder-up", "Extract here", "", true, Act::Do(Cmd::Extract));
+                    }
+                    ui.separator();
+                    item(ui, "folder", "Show in Explorer", "", true, Act::Do(Cmd::Reveal));
+                    item(ui, "columns", "Open terminal here", "", true, Act::Do(Cmd::Terminal));
+                    item(ui, "info", "Properties", "", true, Act::Do(Cmd::Properties));
+                    item(ui, "sliders", "More options (Windows)", "Shift+R-click", true, Act::Do(Cmd::More));
+                } else {
+                    item(ui, "upload", "Upload files…", "", true, Act::UploadFiles);
+                    item(ui, "folder-up", "Upload folder…", "", true, Act::UploadDir);
+                }
+            });
         });
     }
 
@@ -952,8 +1004,15 @@ impl App {
             lp.text(rc.center(), Align2::CENTER_CENTER, text, FontId::new(16.0, crate::theme::semibold()), p.foreground);
         }
         if !dropped.is_empty() {
-            if let Some(j) = ctx.input(|i| i.pointer.latest_pos()).and_then(|pos| self.pane_rects.iter().position(|r| r.contains(pos))) {
+            // no pointer events arrive while another program drags over us, so ask Windows where the drop happened
+            let at = shell::cursor_in_window()
+                .map(|(x, y)| pos2(x as f32, y as f32) / ctx.pixels_per_point())
+                .or_else(|| ctx.input(|i| i.pointer.latest_pos()));
+            if let Some(j) = at.and_then(|pos| self.pane_rects.iter().position(|r| r.contains(pos))) {
                 self.set_active(j);
+            }
+            if let Some(dest) = self.local_dir() {
+                return self.drop_local(dest, dropped);
             }
             match &self.p.cur {
                 Some(c) => {

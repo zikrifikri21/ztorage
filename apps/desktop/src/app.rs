@@ -1,7 +1,9 @@
 //! Application state, background work and the top-level layout. Views live in home.rs, files.rs and dialogs.rs.
 use crate::{
     core::{self, Conn, Entry, Item, Progress, Summary},
+    explorer::{Native, Thumbs, is_pc},
     icons::icon,
+    local::{drives::Drive, search, shell, thumbs::Thumb},
     theme::{self, Palette},
     ui::{self, Kind},
 };
@@ -11,11 +13,17 @@ use opendal::Operator;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
     time::{Duration, Instant},
 };
 
 pub const PAGE_PAD: f32 = 24.0;
+/// Search results kept at most; more would cost memory and nobody scrolls that far.
+const MAX_HITS: usize = 10_000;
 
 // ---- paths (entries carry "a/b", the current folder is "/a/b") -----------------------------------------------------
 pub fn trim_slash(p: &str) -> &str {
@@ -172,27 +180,97 @@ pub enum Pick {
     DownloadTo,
 }
 pub enum Msg {
-    Entries { run: u64, batch: Vec<Entry> },
-    ListDone { run: u64, res: Result<(), String> },
-    Hits { run: u64, scanned: u64, batch: Vec<Entry> },
+    Entries {
+        run: u64,
+        batch: Vec<Entry>,
+    },
+    ListDone {
+        run: u64,
+        res: Result<(), String>,
+    },
+    Hits {
+        run: u64,
+        scanned: u64,
+        batch: Vec<Entry>,
+    },
     Connected(Result<(Conn, Operator), String>),
-    Progress { toast: u64, p: Progress },
-    Transferred { toast: u64, upload: bool, conn: String, dest: String, res: Result<Summary, String> },
-    Created { name: String, res: Result<(), String> },
-    Renamed { from: String, to: String, name: String, res: Result<(), String> },
-    Deleted { toast: u64, gone: Vec<String>, res: Result<(), String> },
-    Moving { toast: u64, desc: String },
-    Moved { toast: u64, done: Vec<String>, total: usize, first_fail: Option<String> },
-    Picked { kind: Pick, paths: Vec<PathBuf> },
-    Preview { path: String, res: Result<Vec<u8>, String> },
-    External { toast: u64, res: Result<PathBuf, String> },
-    Peek { key: String, n: usize },
+    Progress {
+        toast: u64,
+        p: Progress,
+    },
+    Transferred {
+        toast: u64,
+        upload: bool,
+        conn: String,
+        dest: String,
+        res: Result<Summary, String>,
+    },
+    Created {
+        name: String,
+        res: Result<(), String>,
+    },
+    Renamed {
+        from: String,
+        to: String,
+        name: String,
+        res: Result<(), String>,
+    },
+    Deleted {
+        toast: u64,
+        conn: String,
+        gone: Vec<String>,
+        res: Result<(), String>,
+    },
+    Drives {
+        drives: Vec<Drive>,
+        folders: Vec<(String, PathBuf)>,
+    },
+    /// A local operation finished: the toast text, and the folders that changed.
+    Local {
+        toast: u64,
+        res: Result<String, String>,
+        dirs: Vec<PathBuf>,
+    },
+    Percent {
+        toast: u64,
+        pct: u64,
+    },
+    Thumb {
+        key: String,
+        thumb: Option<Thumb>,
+    },
+    Moving {
+        toast: u64,
+        desc: String,
+    },
+    Moved {
+        toast: u64,
+        done: Vec<String>,
+        total: usize,
+        first_fail: Option<String>,
+    },
+    Picked {
+        kind: Pick,
+        paths: Vec<PathBuf>,
+    },
+    Preview {
+        path: String,
+        res: Result<Vec<u8>, String>,
+    },
+    External {
+        toast: u64,
+        res: Result<PathBuf, String>,
+    },
+    Peek {
+        key: String,
+        n: usize,
+    },
 }
 
 #[derive(Clone)]
 pub struct Sink {
-    tx: Sender<Msg>,
-    ctx: egui::Context,
+    pub tx: Sender<Msg>,
+    pub ctx: egui::Context,
 }
 impl Sink {
     pub fn send(&self, m: Msg) {
@@ -226,7 +304,7 @@ pub enum Dialog {
     Connect,
 }
 pub enum ConfirmAction {
-    Delete(Vec<Entry>),
+    Delete(Vec<Entry>, bool), // true: skip the Recycle Bin (local folders)
     RemoveConn(String),
 }
 
@@ -319,6 +397,30 @@ pub struct Pane {
     pub scroll_set: Option<f32>,
     /// Bumped to stop this panel's running list/search without touching the other panels.
     pub gen_: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Where the current search looked, for the status line.
+    pub searched: String,
+    pub back: Vec<(String, String)>,
+    pub fwd: Vec<(String, String)>,
+    /// The other tabs of this panel (this struct is the current one) and the current tab's position among all.
+    pub tabs: Vec<Pane>,
+    pub tab_at: usize,
+}
+
+impl Pane {
+    /// Stop every list or search this panel and its tabs are running.
+    fn stop(&self) {
+        self.gen_.fetch_add(1, Ordering::SeqCst);
+        self.tabs.iter().for_each(Pane::stop);
+    }
+    fn remember(&mut self) {
+        if let Some(c) = &self.cur {
+            self.back.push((c.id.clone(), c.path.clone()));
+            self.fwd.clear();
+            if self.back.len() > 50 {
+                self.back.remove(0);
+            }
+        }
+    }
 }
 
 impl Default for Pane {
@@ -343,6 +445,11 @@ impl Default for Pane {
             error: None,
             scroll_set: None,
             gen_: Default::default(),
+            searched: String::new(),
+            back: vec![],
+            fwd: vec![],
+            tabs: vec![],
+            tab_at: 0,
         }
     }
 }
@@ -417,6 +524,20 @@ pub struct App {
     pub crumb_rects: Vec<(String, egui::Rect)>,
     pub focus_filter: bool,
     pub palette: Palette,
+    /// Free and total bytes per drive.
+    pub free: HashMap<String, (u64, u64)>,
+    /// Folder behind each saved "Local folder" connection.
+    pub roots: HashMap<String, Option<PathBuf>>,
+    /// The path being typed (and whether the box still needs focus).
+    pub path_edit: Option<(String, bool)>,
+    /// A paste event arrived for the V key that is still down.
+    pub pasted: bool,
+    pub native: Vec<Native>,
+    /// Cancel flags of running zip jobs, by toast.
+    pub jobs: HashMap<u64, Arc<AtomicBool>>,
+    pub thumbs: Thumbs,
+    /// Cached registry state for the Settings page.
+    pub default_handler: Option<bool>,
 }
 
 impl App {
@@ -459,9 +580,21 @@ impl App {
             crumb_rects: vec![],
             focus_filter: false,
             palette: theme::palette(dark),
+            free: HashMap::new(),
+            roots: HashMap::new(),
+            path_edit: None,
+            pasted: false,
+            native: vec![],
+            jobs: HashMap::new(),
+            thumbs: Thumbs::default(),
+            default_handler: None,
         };
         theme::apply(&app.ctx, &app.palette);
         app.palette = theme::palette(app.dark);
+        app.scan_drives();
+        if let Some(dir) = shell::startup_dir(std::env::args_os()) {
+            app.open_local(&dir);
+        }
         app
     }
 
@@ -494,7 +627,7 @@ impl App {
             t.expires = (kind != ToastKind::Loading).then(|| Instant::now() + Duration::from_secs(secs));
         }
     }
-    fn loading_toast(&mut self, title: String, cancellable: bool) -> u64 {
+    pub fn loading_toast(&mut self, title: String, cancellable: bool) -> u64 {
         let id = self.toast(ToastKind::Loading, title, "");
         if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
             t.cancellable = cancellable;
@@ -507,7 +640,10 @@ impl App {
         if let Some(x) = self.ops.get(id) {
             return Ok(x.clone());
         }
-        let x = core::conn_op(id)?;
+        let x = match id.strip_prefix("pc:") {
+            Some(root) => (core::operator("fs", [("root".into(), root.into())].into())?, "fs".into()),
+            None => core::conn_op(id)?,
+        };
         self.ops.insert(id.to_string(), x.clone());
         Ok(x)
     }
@@ -548,7 +684,7 @@ impl App {
         if i == self.active {
             self.set_active(if i > 0 { i - 1 } else { 1 });
         }
-        self.panes.remove(i).gen_.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.panes.remove(i).stop();
         if self.active > i {
             self.active -= 1;
         }
@@ -567,7 +703,7 @@ impl App {
             self.set_active(0);
         }
         for q in self.panes.iter().skip(n) {
-            q.gen_.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            q.stop();
         }
         self.panes.truncate(n);
         while self.panes.len() < n {
@@ -591,6 +727,9 @@ impl App {
     }
 
     pub fn go_home(&mut self) {
+        self.p.remember();
+        self.path_edit = None;
+        self.scan_drives(); // fresh free space
         self.p.run = next_run();
         self.stop_list();
         self.p.cur = None;
@@ -605,6 +744,10 @@ impl App {
 
     pub fn browse(&mut self, id: &str, path: &str) {
         self.peek.clear(); // folder contents may have changed
+        if self.p.cur.as_ref().is_some_and(|c| c.id != id || !same(&c.path, path)) {
+            self.p.remember();
+        }
+        self.path_edit = None;
         self.p.run = next_run();
         let me = self.p.run;
         self.p.cur = Some(Cur { id: id.to_string(), path: path.to_string() });
@@ -682,6 +825,12 @@ impl App {
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
         };
+        let local = self.local_dir();
+        let mut searched = format!("Searched in {}", self.location());
+        if !wanted.is_empty() {
+            searched += &format!(" · files only (.{}), folders are excluded", wanted.join(", ."));
+        }
+        self.p.searched = searched;
         self.p.run = next_run();
         let me = self.p.run;
         self.p.entries.clear();
@@ -696,6 +845,25 @@ impl App {
         self.p.view_dirty = true;
         let (sink, g) = (self.sink(), self.p.gen_.clone());
         let live = g.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if let Some(root) = local {
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                search::search(&root, &name, &wanted, &cancel, |b| {
+                    if !core::list_live(&g, live) {
+                        cancel.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    let entries = b.hits.into_iter().filter_map(|h| {
+                        let rel = h.path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
+                        let name = h.path.file_name()?.to_string_lossy().into_owned();
+                        Some(Entry { name, path: join_p(&path, &rel), is_dir: h.is_dir, size: h.size, modified: h.modified })
+                    });
+                    sink.send(Msg::Hits { run: me, scanned: b.scanned, batch: entries.collect() });
+                });
+                sink.send(Msg::ListDone { run: me, res: Ok(()) });
+            });
+            return;
+        }
         self.rt.spawn(async move {
             let s2 = sink.clone();
             let res = core::scan(&op, &path, &name, &wanted, move |h| {
@@ -788,7 +956,7 @@ impl App {
             return;
         };
         let (dconn, dest) = (dst.id.clone(), dst.path.clone());
-        if items.is_empty() {
+        if items.is_empty() || self.copy_between_local(&items, &src, &dconn, &dest) {
             return;
         }
         let (Ok((sop, _)), Ok((dop, _))) = (self.op_pub(&src), self.op_pub(&dconn)) else { return };
@@ -854,6 +1022,9 @@ impl App {
     pub fn rename(&mut self, e: Entry, name: String) {
         let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
+        if self.root_of(&id).is_some() {
+            return self.rename_local(e, name);
+        }
         let to = join_p(dir_of(&e.path), &name);
         let Ok((op, scheme)) = self.op_pub(&id) else {
             return;
@@ -865,9 +1036,12 @@ impl App {
         });
     }
 
-    pub fn delete(&mut self, items: Vec<Entry>) {
+    pub fn delete(&mut self, items: Vec<Entry>, forever: bool) {
         let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
+        if self.root_of(&id).is_some() {
+            return self.delete_local(items, forever);
+        }
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
         };
@@ -877,7 +1051,7 @@ impl App {
         let list: Vec<Item> = items.iter().map(|e| Item { path: e.path.clone(), is_dir: e.is_dir }).collect();
         self.rt.spawn(async move {
             let res = core::delete_items(&op, &list).await;
-            sink.send(Msg::Deleted { toast, gone, res });
+            sink.send(Msg::Deleted { toast, conn: id, gone, res });
         });
     }
 
@@ -890,6 +1064,10 @@ impl App {
             self.selected().into_iter().filter(|e| dir_of(&e.path) != tdir && !(e.is_dir && same(&e.path, &tdir))).collect();
         if items.is_empty() {
             return;
+        }
+        if let Some(dest) = self.os_path(&id, &tdir) {
+            let paths = items.iter().filter_map(|e| self.os_path(&id, &e.path)).collect();
+            return self.transfer(dest, paths, true, false);
         }
         let Ok((op, scheme)) = self.op_pub(&id) else {
             return;
@@ -918,7 +1096,15 @@ impl App {
                 self.browse(&id, &to_abs(&e.path));
             }
         } else {
-            self.open_preview(e);
+            // like Explorer: a file on this computer opens in its program (Preview is in the right-click menu)
+            let id = self.p.cur.as_ref().map(|c| c.id.clone()).unwrap_or_default();
+            match self.os_path(&id, &e.path) {
+                Some(p) => {
+                    self.native.push(Native::Open(p));
+                    self.ctx.request_repaint();
+                }
+                None => self.open_preview(e),
+            }
         }
     }
 
@@ -966,8 +1152,24 @@ impl App {
     // ---- messages --------------------------------------------------------------------------------------------------
     /// Run `f` on the panel that started list run `run`; a run nobody owns any more is dropped.
     fn in_run(&mut self, run: u64, f: impl FnOnce(&mut App)) {
-        if let Some(i) = (0..self.panes.len()).find(|&i| if i == self.active { self.p.run == run } else { self.panes[i].run == run }) {
-            self.visit(i, f);
+        let mut f = Some(f);
+        for i in 0..self.panes.len() {
+            self.visit(i, |a| {
+                if a.p.run == run {
+                    if let Some(f) = f.take() {
+                        f(a);
+                    }
+                } else if let Some(k) = a.p.tabs.iter().position(|t| t.run == run)
+                    && let Some(f) = f.take()
+                {
+                    // a background tab: make it the working one just for this message
+                    let mut tabs = std::mem::take(&mut a.p.tabs);
+                    std::mem::swap(&mut a.p, &mut tabs[k]);
+                    f(a);
+                    std::mem::swap(&mut a.p, &mut tabs[k]);
+                    a.p.tabs = tabs;
+                }
+            });
         }
     }
 
@@ -977,6 +1179,10 @@ impl App {
             Msg::Hits { run, scanned, batch } => self.in_run(run, |a| {
                 a.p.scanned = scanned;
                 a.add_entries(batch);
+                if a.p.entries.len() >= MAX_HITS {
+                    a.stop_search();
+                    a.p.searched += &format!(" · stopped at {MAX_HITS} results, narrow the search");
+                }
             }),
             Msg::ListDone { run, res } => self.in_run(run, |a| {
                 a.p.loading = false;
@@ -1078,13 +1284,19 @@ impl App {
                     self.toast(ToastKind::Error, "Couldn't rename", e);
                 }
             },
-            Msg::Deleted { toast, gone, res } => match res {
+            Msg::Deleted { toast, conn, gone, res } => match res {
                 Ok(()) => {
                     let n = gone.len();
                     let gone: HashSet<String> = gone.into_iter().collect();
-                    self.p.entries.retain(|e| !gone.contains(&e.path));
-                    self.p.sel.clear();
-                    self.p.view_dirty = true;
+                    for i in 0..self.panes.len() {
+                        self.visit(i, |a| {
+                            if a.p.cur.as_ref().is_some_and(|c| c.id == conn) {
+                                a.p.entries.retain(|e| !gone.contains(&e.path));
+                                a.p.sel.retain(|s| !gone.contains(s));
+                                a.p.view_dirty = true;
+                            }
+                        });
+                    }
                     self.toast_update(toast, ToastKind::Success, Some(format!("Deleted {}", plural(n, "item"))), String::new(), 4);
                 }
                 Err(e) => {
@@ -1116,6 +1328,22 @@ impl App {
                 }
             }
             Msg::Preview { path, res } => self.preview_loaded(&path, res),
+            Msg::Drives { drives, folders } => self.drives_listed(drives, folders),
+            Msg::Thumb { key, thumb } => self.thumb_loaded(key, thumb),
+            Msg::Percent { toast, pct } => {
+                self.toast_update(toast, ToastKind::Loading, None, format!("{pct}%"), 0);
+                if let Some(t) = self.toasts.iter_mut().find(|t| t.id == toast) {
+                    t.cancellable = true;
+                }
+            }
+            Msg::Local { toast, res, dirs } => {
+                self.jobs.remove(&toast);
+                match res {
+                    Ok(done) => self.toast_update(toast, ToastKind::Success, Some(done), String::new(), 5),
+                    Err(e) => self.toast_update(toast, ToastKind::Error, Some("That didn't work".into()), e, 8),
+                }
+                self.refresh_local(&dirs);
+            }
             Msg::Peek { key, n } => {
                 self.peeking.remove(&key);
                 self.peek.insert(key, n);
@@ -1135,6 +1363,10 @@ impl App {
     pub fn open_external(&mut self, e: Entry) {
         let Some(c) = &self.p.cur else { return };
         let id = c.id.clone();
+        if let Some(p) = self.os_path(&id, &e.path) {
+            self.native.push(Native::Open(p));
+            return;
+        }
         let Ok((op, _)) = self.op_pub(&id) else {
             return;
         };
@@ -1171,48 +1403,85 @@ impl App {
     // ---- layout ----------------------------------------------------------------------------------------------------
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        let cmd = |ctx: &egui::Context, k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
+        let key = |ctx: &egui::Context, m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        let cmd = |ctx: &egui::Context, k: Key| key(ctx, Modifiers::COMMAND, k);
         if cmd(ctx, Key::B) {
             self.sidebar_open = !self.sidebar_open;
         }
-        if self.p.cur.is_none() || self.dialog.is_some() {
+        let blocked = self.dialog.is_some() || self.preview.is_some() || self.page != Page::Browse;
+        self.clipboard_keys(ctx, blocked || self.p.cur.is_none() || ctx.egui_wants_keyboard_input());
+        if blocked {
             return;
         }
-        if cmd(ctx, Key::K) {
+        // tabs (more modifiers first: consume_key ignores extra Shift / Alt)
+        let n = self.p.tabs.len() + 1;
+        if cmd(ctx, Key::T) {
+            self.new_tab_here();
+        } else if cmd(ctx, Key::W) {
+            if n > 1 {
+                self.close_tab(self.p.tab_at);
+            } else {
+                self.close_pane(self.active);
+            }
+        } else if key(ctx, Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab) {
+            self.switch_tab((self.p.tab_at + n - 1) % n);
+        } else if cmd(ctx, Key::Tab) {
+            self.switch_tab((self.p.tab_at + 1) % n);
+        }
+        if self.p.cur.is_some() && cmd(ctx, Key::K) {
             self.focus_filter = true;
         }
-        if ctx.egui_wants_keyboard_input() || self.preview.is_some() {
+        // an open menu keeps the keys (Esc closes it)
+        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
             return;
+        }
+        if key(ctx, Modifiers::ALT, Key::ArrowLeft) {
+            self.history(true);
+        } else if key(ctx, Modifiers::ALT, Key::ArrowRight) {
+            self.history(false);
+        }
+        if self.p.cur.is_none() {
+            return;
+        }
+        if cmd(ctx, Key::L) {
+            self.edit_path();
         }
         if cmd(ctx, Key::A) {
             self.p.sel = self.p.view.iter().map(|&i| self.p.entries[i].path.clone()).collect();
         }
-        let key = |ctx: &egui::Context, k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        if key(ctx, Key::Delete) {
-            self.ask_delete();
-        } else if key(ctx, Key::F2) {
+        let plain = |ctx: &egui::Context, k: Key| key(ctx, Modifiers::NONE, k);
+        if key(ctx, Modifiers::ALT, Key::ArrowUp) || plain(ctx, Key::Backspace) {
+            self.up();
+        } else if plain(ctx, Key::F5) {
+            self.refresh();
+        } else if plain(ctx, Key::Delete) {
+            let shift = ctx.input(|i| i.modifiers.shift);
+            self.ask_delete(shift);
+        } else if plain(ctx, Key::F2) {
             self.ask_rename();
-        } else if key(ctx, Key::Escape) {
+        } else if plain(ctx, Key::Escape) {
             self.p.sel.clear();
-        } else if key(ctx, Key::Enter) && self.p.sel.len() == 1 {
+        } else if plain(ctx, Key::Enter) && self.p.sel.len() == 1 {
             let e = self.selected().remove(0);
             self.open_entry(e);
         }
     }
 
-    pub fn ask_delete(&mut self) {
+    pub fn ask_delete(&mut self, forever: bool) {
         let items = self.selected();
         if items.is_empty() {
             return;
         }
         let names = items.iter().take(5).map(|e| e.name.clone()).collect::<Vec<_>>().join(", ")
             + &if items.len() > 5 { format!(" and {} more", items.len() - 5) } else { String::new() };
-        self.dialog = Some(Dialog::Confirm {
-            title: format!("Delete {}?", plural(items.len(), "item")),
-            desc: format!("{names}. Folders are deleted with everything inside. This can't be undone."),
-            label: "Delete".into(),
-            action: ConfirmAction::Delete(items),
-        });
+        let recycle = !forever && self.local_dir().is_some();
+        let n = plural(items.len(), "item");
+        let (title, desc, label) = if recycle {
+            (format!("Move {n} to the Recycle Bin?"), format!("{names}. You can restore from the Recycle Bin."), "Move to Recycle Bin")
+        } else {
+            (format!("Delete {n}?"), format!("{names}. Folders are deleted with everything inside. This can't be undone."), "Delete")
+        };
+        self.dialog = Some(Dialog::Confirm { title, desc, label: label.into(), action: ConfirmAction::Delete(items, forever) });
     }
 
     pub fn ask_rename(&mut self) {
@@ -1273,33 +1542,57 @@ impl App {
                 if self.sidebar_open {
                     ui.label(RichText::new("Storage").size(12.0).color(p.muted_fg));
                 }
-                let mut open = None;
-                for c in self.conns.clone() {
-                    let on = self.page == Page::Browse && self.p.cur.as_ref().is_some_and(|x| x.id == c.id);
-                    let r = self.nav_item(ui, if c.kind == "fs" { "hard-drive" } else { "cloud" }, &c.name, on);
-                    if crate::split::drag_moved(&r) {
-                        self.card_drag.get_or_insert_with(|| c.id.clone());
+                // the storages scroll, so Settings stays reachable in a short window
+                let room = (ui.available_height() - 80.0).max(72.0);
+                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                    let mut open = None;
+                    let (pc, saved): (Vec<Conn>, Vec<Conn>) = self.conns.iter().cloned().partition(|c| is_pc(&c.id));
+                    for c in saved {
+                        self.storage_item(ui, c, &mut open);
                     }
-                    if r.clicked() {
-                        open = Some(c.id);
+                    if self.nav_item(ui, "plus", "Connect storage", false).clicked() {
+                        self.open_connect();
                     }
-                }
-                if let Some(id) = open {
-                    self.page = Page::Browse;
-                    self.browse(&id, "/");
-                }
-                if self.nav_item(ui, "plus", "Connect storage", false).clicked() {
-                    self.open_connect();
-                }
+                    ui.add_space(6.0);
+                    if self.sidebar_open {
+                        ui.label(RichText::new("This PC").size(12.0).color(p.muted_fg));
+                    }
+                    for c in pc {
+                        self.storage_item(ui, c, &mut open);
+                    }
+                    if let Some(id) = open {
+                        self.page = Page::Browse;
+                        self.browse(&id, "/");
+                    }
+                });
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     if self.nav_item(ui, if self.dark { "sun" } else { "moon" }, "Light / dark", false).clicked() {
                         self.set_dark(!self.dark);
                     }
                     if self.nav_item(ui, "sliders", "Settings", self.page == Page::Settings).clicked() {
                         self.page = Page::Settings;
+                        self.default_handler = None;
                     }
                 });
             });
+    }
+
+    fn storage_item(&mut self, ui: &mut egui::Ui, c: Conn, open: &mut Option<String>) {
+        let on = self.page == Page::Browse && self.p.cur.as_ref().is_some_and(|x| x.id == c.id);
+        let r = self.nav_item(ui, storage_icon(&c), &c.name, on);
+        if let Some(&(free, _)) = self.free.get(&c.id)
+            && self.sidebar_open
+        {
+            let at = r.rect.right_center() - vec2(8.0, 0.0);
+            let text = format!("{} free", fmt_size(free));
+            ui.painter().text(at, egui::Align2::RIGHT_CENTER, text, egui::FontId::proportional(11.0), self.palette.muted_fg);
+        }
+        if crate::split::drag_moved(&r) {
+            self.card_drag.get_or_insert_with(|| c.id.clone());
+        }
+        if r.clicked() {
+            *open = Some(c.id);
+        }
     }
 
     fn nav_item(&self, ui: &mut egui::Ui, ico: &str, label: &str, selected: bool) -> egui::Response {
@@ -1398,6 +1691,11 @@ impl App {
             ui.label(RichText::new("Settings").color(p.foreground));
             return;
         }
+        if self.path_edit.is_some() && self.cur_i == self.active && self.p.cur.is_some() {
+            let w = if self.panes.len() > 1 { ui.available_width() - 60.0 } else { ui.available_width() - 340.0 };
+            self.path_box(ui, w.max(120.0));
+            return;
+        }
         let Some(cur) = &self.p.cur else {
             ui.label(RichText::new("Overview").color(p.foreground));
             return;
@@ -1409,12 +1707,16 @@ impl App {
             ui.add(egui::Label::new(RichText::new(t).color(p.muted_fg)).sense(Sense::click()))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
         };
+        let mut edit = false;
+        let here = |ui: &mut egui::Ui, t: &str| {
+            ui.add(egui::Label::new(t).sense(Sense::click())).on_hover_text("Click to type a path (Ctrl+L)").clicked()
+        };
         if link(ui, "Overview").clicked() {
             go = Some(None);
         }
         sep(ui);
         if parts.is_empty() {
-            ui.label(&name);
+            edit = here(ui, &name);
         } else {
             let r = link(ui, &name);
             if self.cur_i == self.active {
@@ -1423,15 +1725,28 @@ impl App {
             if r.clicked() {
                 go = Some(Some("/".into()));
             }
+            // a long path keeps its last folders; "…" goes to the one above them
+            let room = ui.available_width() - if self.panes.len() > 1 { 40.0 } else { 340.0 };
+            let width = |s: &str| s.chars().count() as f32 * 7.5 + 26.0;
+            let (mut first, mut used) = (parts.len(), 40.0);
+            while first > 0 && (first == parts.len() || used + width(&parts[first - 1]) < room) {
+                first -= 1;
+                used += width(&parts[first]);
+            }
             let mut acc = String::new();
             for (i, part) in parts.iter().enumerate() {
+                if i + 1 < first {
+                    acc.push('/');
+                    acc.push_str(part);
+                    continue;
+                }
                 sep(ui);
                 acc.push('/');
                 acc.push_str(part);
                 if i == parts.len() - 1 {
-                    ui.label(part);
+                    edit = here(ui, part);
                 } else {
-                    let r = link(ui, part);
+                    let r = link(ui, if i < first { "…" } else { part });
                     if self.cur_i == self.active {
                         self.crumb_rects.push((acc.clone(), r.rect));
                     }
@@ -1448,6 +1763,9 @@ impl App {
                 self.browse(&id, &path);
             }
             None => {}
+        }
+        if edit && self.cur_i == self.active {
+            self.edit_path();
         }
     }
 
@@ -1492,7 +1810,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.run_native();
         self.drain();
+        self.watch_drag_out(); // before the widgets: leaving the window may end their drag
         self.shortcuts(&ctx);
         self.sidebar(ui);
         self.top_bar(ui);
@@ -1504,6 +1824,15 @@ impl eframe::App for App {
         self.dialogs(&ctx);
         self.toasts_view(&ctx);
         self.drop_overlay(&ctx);
+        self.thumbs_tick();
+    }
+}
+
+pub fn storage_icon(c: &Conn) -> &'static str {
+    match c.kind.as_str() {
+        "pc-folder" => "folder",
+        "fs" | "pc-drive" | "pc-other" => "hard-drive",
+        _ => "cloud",
     }
 }
 

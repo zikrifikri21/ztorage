@@ -1,5 +1,5 @@
 //! Settings page: how the card view looks.
-use crate::{app::*, cards, core, ui};
+use crate::{app::*, cards, core, local::shell, ui};
 use egui::{Frame, Margin, RichText, ScrollArea, Slider, Ui};
 
 impl App {
@@ -35,6 +35,21 @@ impl App {
                     ui.add_space(8.0);
                     cards::paint_sample(ui, &p, &self.settings);
                 });
+                if cfg!(windows) {
+                    ui.add_space(16.0);
+                    card_frame(&p).inner_margin(Margin::same(20)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(ui::strong("Windows").size(16.0));
+                        let mut on = *self.default_handler.get_or_insert_with(shell::is_default_folder_handler);
+                        if ui.checkbox(&mut on, "Open folders with Ztorage").changed() {
+                            if let Err(e) = shell::set_default_folder_handler(on) {
+                                self.toast(ToastKind::Error, "Couldn't change the setting", e);
+                            }
+                            self.default_handler = None;
+                        }
+                        ui.label(ui::muted(&p, "Folders and drives you double-click open here (for your user account only)."));
+                    });
+                }
             });
         });
         let s = &self.settings;

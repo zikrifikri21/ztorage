@@ -1,6 +1,7 @@
 //! Overview page: your connected storage as cards.
 use crate::{
     app::*,
+    explorer::is_pc,
     icons::icon,
     ui::{self, Kind},
 };
@@ -17,14 +18,16 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.close_button(ui));
             });
             ui.add_space(6.0);
-            for c in &self.conns {
-                if ui::button(ui, &p, Kind::Outline, Some(if c.kind == "fs" { "hard-drive" } else { "cloud" }), &c.name).clicked() {
-                    open = Some(c.id.clone());
+            ScrollArea::vertical().show(ui, |ui| {
+                for c in &self.conns {
+                    if ui::button(ui, &p, Kind::Outline, Some(storage_icon(c)), &c.name).clicked() {
+                        open = Some(c.id.clone());
+                    }
                 }
-            }
-            if self.conns.is_empty() {
-                ui.label(ui::muted(&p, "No storage connected yet."));
-            }
+                if self.conns.is_empty() {
+                    ui.label(ui::muted(&p, "No storage connected yet."));
+                }
+            });
         });
         if let Some(id) = open {
             self.browse(&id, "/");
@@ -40,7 +43,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.label(RichText::new("Your storage").font(FontId::new(24.0, crate::theme::semibold())));
-                        ui.label(ui::muted(&p, "All your connected storage in one place."));
+                        ui.label(ui::muted(&p, "This computer and your cloud storage in one place."));
                     });
                     ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                         if ui::button(ui, &p, Kind::Primary, Some("plus"), "Connect storage").clicked() {
@@ -49,20 +52,34 @@ impl App {
                     });
                 });
                 ui.add_space(12.0);
-                if self.conns.is_empty() {
-                    self.empty_state(ui);
-                    return;
-                }
                 let gap = 16.0;
                 let cols = (((ui.available_width() + gap) / (272.0 + gap)).floor() as usize).max(1);
                 let w = (ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32;
                 let mut open = None;
                 let mut remove = None;
-                for row in self.conns.chunks(cols) {
+                let (pc, saved): (Vec<_>, Vec<_>) = self.conns.iter().cloned().partition(|c| is_pc(&c.id));
+                if !pc.is_empty() {
+                    ui.label(ui::strong("This PC").size(16.0));
+                }
+                let rows = pc.chunks(cols).map(|r| (false, r)).chain(saved.chunks(cols).map(|r| (true, r)));
+                let mut heading = false;
+                for (cloud, row) in rows {
+                    if cloud && !heading {
+                        heading = true;
+                        ui.add_space(8.0);
+                        ui.label(ui::strong("Connected storage").size(16.0));
+                    }
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for c in row {
-                            let label = self.presets.iter().find(|x| x.id == c.kind).map(|x| x.label).unwrap_or("");
+                            let label = match c.kind.as_str() {
+                                "pc-folder" => "Folder".to_string(),
+                                "pc-drive" | "pc-other" => match self.free.get(&c.id) {
+                                    Some(&(free, total)) => format!("{} free of {}", fmt_size(free), fmt_size(total)),
+                                    None => "Drive".to_string(),
+                                },
+                                kind => self.presets.iter().find(|x| x.id == kind).map(|x| x.label).unwrap_or("").to_string(),
+                            };
                             ui.allocate_ui(vec2(w, 0.0), |ui| {
                                 // The drag area is registered BEFORE the card content so the buttons inside sit on top of it
                                 // (registered after, it swallowed their clicks); it uses last frame's card rect.
@@ -77,7 +94,7 @@ impl App {
                                                 ui.set_width(w - 42.0 - 52.0);
                                                 ui.spacing_mut().item_spacing.y = 4.0;
                                                 ui.add(egui::Label::new(ui::strong(&c.name).size(16.0)).truncate());
-                                                ui.label(ui::muted(&p, label));
+                                                ui.label(ui::muted(&p, label.as_str()));
                                             });
                                             let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
                                             ui.painter().circle_filled(r.center(), 18.0, p.muted);
@@ -94,7 +111,9 @@ impl App {
                                             if ui::button(ui, &p, Kind::Outline, None, "Browse files").clicked() {
                                                 open = Some(c.id.clone());
                                             }
-                                            if ui::icon_button(ui, &p, Kind::Ghost, "trash-2", &format!("Remove {}", c.name)).clicked() {
+                                            if cloud
+                                                && ui::icon_button(ui, &p, Kind::Ghost, "trash-2", &format!("Remove {}", c.name)).clicked()
+                                            {
                                                 remove = Some(c.clone());
                                             }
                                         });
@@ -117,6 +136,10 @@ impl App {
                 }
                 if let Some(id) = open {
                     self.browse(&id, "/");
+                }
+                if saved.is_empty() {
+                    ui.add_space(8.0);
+                    self.empty_state(ui);
                 }
                 if let Some(c) = remove {
                     self.dialog = Some(Dialog::Confirm {

@@ -3,6 +3,7 @@ mod app;
 mod cards;
 mod core;
 mod dialogs;
+mod explorer;
 mod files;
 mod google;
 mod home;

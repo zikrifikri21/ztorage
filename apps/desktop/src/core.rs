@@ -62,6 +62,12 @@ pub fn conn_op(id: &str) -> Result<(Operator, String), String> {
     Ok((operator(&c.scheme, opts)?, c.scheme))
 }
 
+/// The folder a saved "Local folder" connection points at.
+pub fn conn_root(id: &str) -> Option<PathBuf> {
+    let opts: Opts = serde_json::from_str(&secret(id).ok()?.get_password().ok()?).ok()?;
+    opts.get("root").map(PathBuf::from)
+}
+
 /// Verifies the credentials by listing the root before anything is saved.
 pub async fn add_connection(name: String, kind: String, scheme: String, opts: Opts) -> Result<(Conn, Operator), String> {
     let op = operator(&scheme, opts.clone())?;

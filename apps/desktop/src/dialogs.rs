@@ -121,7 +121,7 @@ impl App {
                 }
             }
             Some(Dialog::Confirm { action, .. }) => match action {
-                ConfirmAction::Delete(items) => self.delete(items),
+                ConfirmAction::Delete(items, forever) => self.delete(items, forever),
                 ConfirmAction::RemoveConn(id) => {
                     let _ = core::remove_connection(&id);
                     self.conns.retain(|c| c.id != id);
@@ -316,8 +316,12 @@ impl App {
             }
         });
         if let Some(id) = cancel {
-            self.cancelled.insert(id);
-            core::cancel_transfer();
+            if let Some(job) = self.jobs.get(&id) {
+                job.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                self.cancelled.insert(id);
+                core::cancel_transfer();
+            }
         }
     }
 }
