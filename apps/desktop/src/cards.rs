@@ -175,9 +175,15 @@ impl App {
         if let Some(y) = self.p.scroll_set.take() {
             sa = sa.vertical_scroll_offset(y);
         }
-        sa.show_rows(ui, row_h, rows, |ui, range| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO; // rows are exactly row_h apart, which the marquee relies on
+        let mut back = None; // the empty space around the cards
+        let out = sa.show_rows(ui, row_h, rows, |ui, range| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let cell = (ui.available_width() / cols as f32).max(cw);
+            // registered before the cards so they stay on top of it
+            let mut empty = ui.clip_rect();
+            empty.max.x -= 14.0; // leave the scrollbar alone
+            back = Some((ui.interact(empty, ui.scope_id().with("cards_empty"), Sense::click_and_drag()), ui.max_rect().left(), cell));
             for row in range {
                 let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
                 for col in 0..cols {
@@ -214,6 +220,15 @@ impl App {
                 }
             }
         });
+
+        if let Some((bg, left, cell)) = back {
+            // content coordinates of a card: independent of scrolling, so the marquee also covers rows out of view
+            let card = |vi: usize| {
+                let (row, col) = (vi / cols, vi % cols);
+                Rect::from_min_size(pos2(col as f32 * cell + (cell - cw) / 2.0, row as f32 * row_h + lift + 10.0), vec2(cw, ch))
+            };
+            self.cards_empty_input(ui, &bg, out.inner_rect, out.state.clamped_offset().y, left, card, acts);
+        }
 
         if !need.is_empty()
             && let Ok((op, _)) = self.op_pub(&conn)
@@ -296,5 +311,59 @@ impl App {
             self.drag = None;
             self.drop_target = None;
         }
+    }
+
+    /// Empty space in card view: click away clears the selection, dragging draws a selection box, right-click opens the menu.
+    #[allow(clippy::too_many_arguments)]
+    fn cards_empty_input(
+        &mut self,
+        ui: &mut Ui,
+        bg: &egui::Response,
+        view: Rect,
+        off: f32,
+        left: f32,
+        card: impl Fn(usize) -> Rect,
+        acts: &mut Vec<Act>,
+    ) {
+        let p = self.palette;
+        let ctx = ui.ctx().clone();
+        let mods = ctx.input(|i| i.modifiers);
+        if bg.secondary_clicked() || (bg.clicked() && !mods.command && !mods.shift) {
+            self.p.sel.clear();
+        }
+        if bg.drag_started_by(egui::PointerButton::Primary)
+            && let Some(start) = ctx.input(|i| i.pointer.press_origin())
+        {
+            let base = if mods.command || mods.shift { self.p.sel.clone() } else { Default::default() };
+            self.drag = Some(Drag { kind: DragKind::Box { start, start_scroll: off, base } });
+        }
+        if bg.dragged()
+            && let Some(Drag { kind: DragKind::Box { start, start_scroll, base } }) = &self.drag
+            && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+        {
+            ctx.request_repaint();
+            // autoscroll near the edges, keeping the start point glued to the content
+            if pos.y < view.top() + 40.0 {
+                self.p.scroll_set = Some((off - 14.0).max(0.0));
+            } else if pos.y > view.bottom() - 40.0 {
+                self.p.scroll_set = Some(off + 14.0);
+            }
+            let origin = vec2(left, view.top() - off);
+            let area = Rect::from_two_pos(pos2(start.x, start.y + start_scroll - off), pos);
+            let in_content = Rect::from_two_pos(pos2(start.x, start.y + start_scroll) - vec2(left, view.top()), pos - origin);
+            let mut sel = base.clone();
+            for (vi, &i) in self.p.view.iter().enumerate() {
+                if card(vi).intersects(in_content) {
+                    sel.insert(self.p.entries[i].path.clone());
+                }
+            }
+            self.p.sel = sel;
+            let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("marquee"))).with_clip_rect(view);
+            lp.rect(area, 0.0, p.primary.gamma_multiply(0.14), egui::Stroke::new(1.0, p.primary), egui::StrokeKind::Inside);
+        }
+        if bg.drag_stopped() {
+            self.drag = None;
+        }
+        self.ctx_menu(bg, acts);
     }
 }
