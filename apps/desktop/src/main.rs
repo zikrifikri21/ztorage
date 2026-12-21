@@ -7,6 +7,7 @@ mod files;
 mod google;
 mod home;
 mod icons;
+mod local;
 mod settings;
 mod split;
 mod theme;
