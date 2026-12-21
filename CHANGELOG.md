@@ -5,11 +5,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
-- Android app (`apps/mobile`): Kotlin + Jetpack Compose with a Liquid Glass interface, running on the same Rust storage engine through UniFFI (`crates/ffi`). Work in progress, not part of the desktop releases.
+- Android app (preview, Android 8.0+): Kotlin + Jetpack Compose with a Liquid Glass interface and spring animations, running on the same Rust storage engine through UniFFI.
+  - Phone storage overview, grid and list views, search, multi-select, copy/move, rename, delete, share and upload.
+  - Cloud connections: Google Drive (your own OAuth client), AWS S3, DigitalOcean Spaces and other S3-compatible services. Secrets are encrypted with the Android Keystore.
+  - The APK is signed with a debug key: fine for trying it out, not for the Play Store.
 
 ### Changed
-- The repository is a Cargo workspace: `crates/core` (storage engine), `crates/ffi` (Kotlin bridge) and `apps/desktop`. Desktop behaviour is unchanged.
+- The repository is a Cargo workspace: `crates/core` (storage engine), `crates/ffi` (Kotlin bridge), `apps/desktop` and `apps/mobile`. Desktop behaviour is unchanged.
 
 ## [0.2.1] - 2026-12-18
 
