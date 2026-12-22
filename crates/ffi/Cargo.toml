@@ -1,6 +1,6 @@
 [package]
 name = "ztorage-ffi"
-version = "0.4.0"
+version = "0.5.0"
 description = "UniFFI bindings of ztorage-core for the Android (Kotlin) app."
 authors = ["Ztorage contributors"]
 license = "MIT"
@@ -17,6 +17,7 @@ path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
 ztorage-core = { path = "../core" }
+ztorage-link = { path = "../link" }
 opendal = { version = "0.60.0", default-features = false }
 uniffi = { version = "0.33", features = ["tokio", "cli"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }

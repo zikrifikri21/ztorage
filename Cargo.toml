@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/ffi", "apps/desktop"]
+members = ["crates/core", "crates/link", "crates/ffi", "apps/desktop"]
 
 # Debug builds only keep line numbers (not full symbols); this cuts target/ size several times over.
 [profile.dev]

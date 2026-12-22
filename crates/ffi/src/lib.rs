@@ -3,6 +3,9 @@
 use std::{path::PathBuf, sync::Arc};
 use ztorage_core as core;
 
+mod link;
+pub use link::*;
+
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, uniffi::Error)]

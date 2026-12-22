@@ -37,12 +37,15 @@ fun ZIcon(@DrawableRes id: Int, modifier: Modifier = Modifier, tint: Color = Loc
 
 /** Rounded tile with a file glyph, tinted by extension (docx blue, xlsx green, ...). */
 @Composable
-fun FileTile(item: FileItem, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+fun FileTile(item: FileItem, modifier: Modifier = Modifier, size: Dp = 44.dp, thumb: java.io.File? = null) {
     val color = extColor(item.extension)
     Box(
         modifier.size(size).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
-    ) { ZIcon(extIcon(item.extension), tint = color, size = size * 0.5f) }
+    ) {
+        val icon: @Composable () -> Unit = { ZIcon(extIcon(item.extension), tint = color, size = size * 0.5f) }
+        if (thumb != null && hasThumb(item.extension)) FileThumb(thumb, item.extension, with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }, Modifier.size(size), icon) else icon()
+    }
 }
 
 fun extColor(ext: String) = when (ext.lowercase()) {

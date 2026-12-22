@@ -5,6 +5,25 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+Ztorage Link: send files directly between your own devices on the local network.
+
+### Added
+- Ztorage Link: phone to phone, phone to computer and computer to computer. Mutual TLS 1.3 with pinned certificates, QR or code pairing, automatic discovery on the local network, 4 parallel streams, BLAKE3 integrity checks, resume after a dropped connection and a consent prompt on the receiving device. Local only: cloud storage is never touched.
+- Android: a native transfer screen with a liquid-glass lens you can drag, and a "Send again" button.
+- Android: pick files in Home or Files, then Send with Ztorage or Share from the Send button or a file's menu.
+- Android: Home supports multi-select, and thumbnails for images and videos in lists and grids.
+- Desktop: a Devices page with pairing, incoming offers and progress.
+
+### Changed
+- Android: Home opens instantly from the last result and refreshes behind it; local storage no longer shows loading skeletons.
+- Android: menus open next to the button that was tapped and stay put while open.
+- A dropped connection now says "Connection lost" and how to resume, instead of a raw I/O error.
+
+### Fixed
+- Android: the bottom tab bar no longer shows a doubled icon and label while you hold and drag it.
+
 ## [0.4.0] - 2026-12-21
 
 The desktop app can now stand in for File Explorer on local folders.

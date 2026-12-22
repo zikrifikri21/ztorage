@@ -89,9 +89,14 @@ pub fn paint_folder(g: &Painter, r: Rect, l: Look, color: Color32, name: &str, s
     g.rect_filled(front, 14, fc);
     g.hline(front.shrink2(vec2(10.0, 0.0)).x_range(), front.top() + 0.5, Stroke::new(1.0, Color32::from_white_alpha(120)));
     let ng = text(g, name, FontId::new(15.0, crate::theme::semibold()), Color32::WHITE, w - 28.0);
-    let sg = text(g, sub, FontId::proportional(12.5), Color32::from_white_alpha(225), w - 28.0);
-    g.galley(pos2(front.left() + 14.0, front.bottom() - 12.0 - sg.size().y - 2.0 - ng.size().y), ng.clone(), Color32::WHITE);
-    g.galley(pos2(front.left() + 14.0, front.bottom() - 12.0 - sg.size().y), sg, Color32::WHITE);
+    if sub.is_empty() {
+        // smallest card size: just the folder's title
+        g.galley(pos2(front.left() + 14.0, front.bottom() - 12.0 - ng.size().y), ng.clone(), Color32::WHITE);
+    } else {
+        let sg = text(g, sub, FontId::proportional(12.5), Color32::from_white_alpha(225), w - 28.0);
+        g.galley(pos2(front.left() + 14.0, front.bottom() - 12.0 - sg.size().y - 2.0 - ng.size().y), ng.clone(), Color32::WHITE);
+        g.galley(pos2(front.left() + 14.0, front.bottom() - 12.0 - sg.size().y), sg, Color32::WHITE);
+    }
     if sel || drop {
         g.rect_stroke(
             r.expand(6.0),
@@ -207,6 +212,8 @@ impl App {
                             format!("/{}", dir_of(&e.path))
                         } else if seen == Some(0) {
                             "Empty".into()
+                        } else if self.settings.card_w <= 80.5 {
+                            String::new() // at the smallest card size only the title shows
                         } else {
                             "Folder".into()
                         };

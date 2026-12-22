@@ -30,6 +30,7 @@ fun openItem(host: ShellActions, repo: StorageRepository, f: FileItem) =
 fun fileMenu(ctx: Context, host: ShellActions, repo: StorageRepository, f: FileItem, onSelect: (() -> Unit)? = null): List<MenuItem> = buildList {
     onSelect?.let { add(MenuItem("Select", onClick = it)) }
     add(MenuItem("Open") { openItem(host, repo, f) })
+    if (repo.source.isLocal) add(MenuItem("Send with Ztorage") { host.sendToDevice(listOf(f.path)) })
     if (repo.source.isLocal && !f.isDir) add(MenuItem("Share") { share(ctx, host, repo, listOf(f.path)) })
     if (!repo.source.isLocal) add(MenuItem("Download to phone") { download(host, repo, listOf(f.path)) })
     add(MenuItem("Rename") { rename(host, repo, f) })

@@ -749,6 +749,9 @@ impl App {
 
     /// Files dropped from the OS file manager (files and folders) upload into the current folder.
     pub fn drop_overlay(&mut self, ctx: &egui::Context) {
+        if self.page == Page::Devices {
+            return self.devices_drop(ctx);
+        }
         let p = self.palette;
         let (hover, dropped) = ctx
             .input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));

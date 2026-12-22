@@ -7,7 +7,7 @@ import app.ztorage.mobile.ui.components.MenuItem
 class BarAction(@DrawableRes val icon: Int, val label: String, val destructive: Boolean = false, val onClick: () -> Unit)
 
 /** The floating glass action bar: [title] ("3 selected", "2 items to paste") plus its actions. null hides it. */
-class ActionBar(val title: String, val actions: List<BarAction>, val onClose: (() -> Unit)? = null)
+class ActionBar(val title: String, val actions: List<BarAction>, val onClose: (() -> Unit)? = null, val topAction: BarAction? = null)
 
 /**
  * Everything a screen needs from the app shell. Glass surfaces (menus, dialogs, toasts, the action bar) have to be drawn by the
@@ -26,6 +26,8 @@ interface ShellActions {
     fun askName(title: String, hint: String, initial: String, confirm: String, onDone: (String) -> Unit)
     /** Glass yes/no dialog; [destructive] colours the confirm button red. */
     fun confirm(title: String, message: String, confirm: String, destructive: Boolean, onYes: () -> Unit)
+    /** Pick a paired device, then send these local paths (files or folders) to it with Ztorage. */
+    fun sendToDevice(paths: List<String>)
     /** Show, replace or (null) hide the floating action bar. */
     fun setActionBar(bar: ActionBar?)
     /** Bottom-nav and FAB are hidden while true (selection mode, search). */

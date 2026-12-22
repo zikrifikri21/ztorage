@@ -1,0 +1,23 @@
+[package]
+name = "ztorage-link"
+version = "0.5.0"
+description = "Local device-to-device file transfer for Ztorage: pinned mutual TLS, parallel streams, resume."
+authors = ["Ztorage contributors"]
+license = "MIT"
+repository = "https://github.com/zikrifikri21/ztorage"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+ring = "0.17"
+blake3 = "1"
+sha2 = "0.10"
+hmac = "0.12"
+mdns-sd = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio-util = "0.7"
+futures = { version = "0.3.34", default-features = false, features = ["std"] }

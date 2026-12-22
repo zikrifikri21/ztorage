@@ -12,6 +12,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.imePadding
@@ -64,13 +68,29 @@ fun morphOut(origin: TransformOrigin) = scaleOut(Motion.pop, targetScale = 0.2f,
 
 /** Replaces the stock dropdown: a liquid-glass panel drawn in the root layer (a popup window cannot sample the backdrop). */
 @Composable
-fun GlassMenu(backdrop: Backdrop, items: List<MenuItem>?, top: Dp, onDismiss: () -> Unit) {
+fun GlassMenu(backdrop: Backdrop, items: List<MenuItem>?, anchor: Offset, onDismiss: () -> Unit) {
     // keep the last items while the panel shrinks back into its button
     var last by remember { mutableStateOf(items) }
     if (items != null) last = items
     val shown = last ?: return
-    Box(Modifier.fillMaxSize().then(if (items != null) Modifier.clickable(remember { noRipple }, null, onClick = onDismiss) else Modifier)) {
-        AnimatedVisibility(items != null, Modifier.align(Alignment.TopEnd).padding(top = top, end = 20.dp), enter = morphIn(TransformOrigin(1f, 0f)), exit = morphOut(TransformOrigin(1f, 0f))) {
+    val at = anchor
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (items != null) Modifier.clickable(remember { noRipple }, null, onClick = onDismiss) else Modifier)) {
+        // grows out of its button like the Files menus: edge-aligned to the tapped button, below it, or above it in the lower half
+        val above = at.y > constraints.maxHeight / 2f
+        val right = at.x > constraints.maxWidth / 2f
+        val origin = TransformOrigin(if (right) 1f else 0f, if (above) 1f else 0f)
+        val d = LocalDensity.current
+        val pad = with(d) { 20.dp.roundToPx() }
+        val half = with(d) { 28.dp.roundToPx() }
+        val gap = with(d) { 8.dp.roundToPx() }
+        AnimatedVisibility(items != null, Modifier.layout { m, c ->
+            val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
+            layout(p.width, p.height) {
+                val x = if (right) at.x + half - p.width else at.x - half
+                val y = if (above) at.y - half - gap - p.height else at.y + half + gap
+                p.place(x.toInt().coerceIn(pad, (c.maxWidth - p.width - pad).coerceAtLeast(pad)), y.toInt().coerceIn(pad, (c.maxHeight - p.height - pad).coerceAtLeast(pad)))
+            }
+        }, enter = morphIn(origin), exit = morphOut(origin)) {
         Column(
             Modifier.width(IntrinsicSize.Max).widthIn(min = 200.dp).glass(backdrop, RoundedCornerShape(22.dp), alpha = 0.78f, blur = 20.dp, lens = false).padding(vertical = 8.dp),
         ) {

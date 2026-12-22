@@ -43,6 +43,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -205,6 +211,30 @@ fun LiquidBottomTabs(
                         onDrawSurface = { drawRect(containerColor) },
                     )
                     .then(interactiveHighlight.modifier)
+                    .height(64f.dp)
+                    .fillMaxWidth()
+                    .padding(4f.dp),
+                content = {},
+            )
+            // Normal-coloured tabs sit ABOVE the recorded glass. They used to be recorded with it, so while the bubble was held it
+            // magnified these and the accent copy together: every icon and label showed twice at slightly different scales.
+            Row(
+                Modifier
+                    .graphicsLayer {
+                        translationX = panelOffset
+                        val scale = lerp(1f, 1f + 16f.dp.toPx() / size.width, dampedDragAnimation.pressProgress)
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .drawWithContent {
+                        // while the bubble is held it shows its own (accent, magnified) copy of the tabs; the plain ones must not show through it
+                        if (dampedDragAnimation.pressProgress < 0.01f) return@drawWithContent drawContent()
+                        val w = tabWidth * dampedDragAnimation.scaleX
+                        val h = 56f.dp.toPx() * dampedDragAnimation.scaleY
+                        val cx = if (isLtr) 4f.dp.toPx() + (dampedDragAnimation.value + 0.5f) * tabWidth else size.width - 4f.dp.toPx() - (dampedDragAnimation.value + 0.5f) * tabWidth
+                        val hole = Path().apply { addRoundRect(RoundRect(cx - w / 2, size.height / 2 - h / 2, cx + w / 2, size.height / 2 + h / 2, CornerRadius(h / 2))) }
+                        clipPath(hole, ClipOp.Difference) { this@drawWithContent.drawContent() }
+                    }
                     .height(64f.dp)
                     .fillMaxWidth()
                     .padding(4f.dp),

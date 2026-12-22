@@ -25,6 +25,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.activity.compose.BackHandler
+import app.ztorage.mobile.ui.components.Selectable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,27 +57,60 @@ import app.ztorage.mobile.ui.ShellActions
 import app.ztorage.mobile.ui.components.FileRow
 import app.ztorage.mobile.ui.components.FolderCard
 import app.ztorage.mobile.ui.components.Motion
-import app.ztorage.mobile.ui.components.SkeletonHome
 import app.ztorage.mobile.ui.components.ZIcon
 import app.ztorage.mobile.ui.components.formatSize
 import app.ztorage.mobile.ui.components.springClick
 import app.ztorage.mobile.ui.components.subtitle
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import app.ztorage.mobile.data.UsageSlice
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 
 data class HomeUi(val usage: StorageUsage, val folders: List<FileItem>, val recent: List<FileItem>)
 
 class HomeViewModel(repo: StorageRepository) : ViewModel() {
-    // Reloads when the contents change (version) or "show hidden" flips.
-    val state: StateFlow<HomeUi?> = combine(repo.version, Prefs.showHidden) { _, hidden -> hidden }
-        .map { hidden ->
-            val shown = { i: FileItem -> hidden || !i.name.startsWith(".") }
-            HomeUi(repo.usage(), repo.folders().filter(shown), repo.recent().filter(shown))
+    // Paints the last result at once (a launch used to wait for a usage walk and a file scan, one after the other), then refreshes
+    // behind it: all three loads run together, and again whenever the contents change or "show hidden" flips.
+    private val _state = MutableStateFlow(HomeCache.read())
+    val state: StateFlow<HomeUi?> = _state
+
+    init {
+        viewModelScope.launch {
+            combine(repo.version, Prefs.showHidden) { _, hidden -> hidden }.collectLatest { hidden ->
+                val shown = { i: FileItem -> hidden || !i.name.startsWith(".") }
+                val ui = coroutineScope {
+                    val usage = async { repo.usage() }; val folders = async { repo.folders() }; val recent = async { repo.recent() }
+                    HomeUi(usage.await(), folders.await().filter(shown), recent.await().filter(shown))
+                }
+                _state.value = ui
+                HomeCache.write(ui)
+            }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    }
+}
+
+private object HomeCache {
+    private fun JSONObject.item() = FileItem(getString("n"), getString("p"), getBoolean("d"), getLong("s"), getLong("m"), getString("e"), getInt("c"))
+    private fun FileItem.json() = JSONObject().put("n", name).put("p", path).put("d", isDir).put("s", size).put("m", modified).put("e", extension).put("c", childCount)
+    private fun JSONArray.items() = (0 until length()).map { getJSONObject(it).item() }
+
+    fun read(): HomeUi? = runCatching {
+        val o = JSONObject(Prefs.homeCache ?: return null)
+        val slices = o.getJSONArray("slices").let { a -> (0 until a.length()).map { a.getJSONObject(it).let { s -> UsageSlice(Category.valueOf(s.getString("c")), s.getLong("b")) } } }
+        HomeUi(StorageUsage(o.getLong("used"), o.getLong("total"), slices), o.getJSONArray("folders").items(), o.getJSONArray("recent").items())
+    }.getOrNull()
+
+    fun write(u: HomeUi) {
+        Prefs.homeCache = JSONObject().put("used", u.usage.used).put("total", u.usage.total)
+            .put("slices", JSONArray(u.usage.slices.map { JSONObject().put("c", it.category.name).put("b", it.bytes) }))
+            .put("folders", JSONArray(u.folders.map { it.json() })).put("recent", JSONArray(u.recent.map { it.json() })).toString()
+    }
 }
 
 private fun colorOf(c: Category) = when (c) {
@@ -93,10 +133,22 @@ fun HomeScreen(contentPadding: PaddingValues, host: ShellActions) {
     val data = ui
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         if (data == null) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { SkeletonHome(contentPadding) }
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) // phone storage: no network, so no skeleton
             return@CompositionLocalProvider
         }
         val seeAll = { host.openFolder(LOCAL_ID, "/") }
+        var sel by remember { mutableStateOf(emptySet<String>()) }
+        val picking = sel.isNotEmpty()
+        val everything = (data.folders + data.recent).distinctBy { it.path }
+        val toggle = { p: String -> sel = if (p in sel) sel - p else sel + p }
+        BackHandler(picking) { sel = emptySet() }
+        val owner = remember { Any() }
+        LaunchedEffect(sel, data) {
+            barOwner = owner
+            host.setImmersive(picking)
+            host.setActionBar(if (picking) selectionBar(ctx, host, repo, everything.filter { it.path in sel }, everything.size, { sel = emptySet() }) { sel = everything.map { it.path }.toSet() } else null)
+        }
+        DisposableEffect(Unit) { onDispose { if (barOwner === owner) { host.setActionBar(null); host.setImmersive(false); barOwner = null } } }
         LazyColumn(
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -108,7 +160,8 @@ fun HomeScreen(contentPadding: PaddingValues, host: ShellActions) {
                 item {
                     Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         data.folders.forEach { f ->
-                            Box(Modifier.weight(1f).springClick({ host.openFolder(LOCAL_ID, f.path) }, { host.showMenu(fileMenu(ctx, host, repo, f), f.path) }).clip(RoundedCornerShape(14.dp))) {
+                            Selectable(f.path in sel, Modifier.weight(1f), { if (picking) toggle(f.path) else host.openFolder(LOCAL_ID, f.path) },
+                                { if (picking) toggle(f.path) else host.showMenu(fileMenu(ctx, host, repo, f, onSelect = { toggle(f.path) }), f.path) }, path = f.path) {
                                 FolderCard(f.name, f.subtitle(), papers = minOf(3, f.childCount))
                             }
                         }
@@ -119,11 +172,11 @@ fun HomeScreen(contentPadding: PaddingValues, host: ShellActions) {
             if (data.recent.isNotEmpty()) {
                 item { SectionHeader("Recently Modified", seeAll) }
                 items(data.recent, key = { it.path }) { f ->
-                    FileRow(f, f.subtitle(), Modifier.animateItem(placementSpec = Motion.place), onClick = { host.openFile(LOCAL_ID, f.path) }, onLongClick = { host.showMenu(fileMenu(ctx, host, repo, f), f.path) }) {
-                        Box(Modifier.size(36.dp).springClick({ host.showMenu(fileMenu(ctx, host, repo, f), f.path) }).clip(CircleShape), contentAlignment = Alignment.Center) {
+                    FileRow(f, f.subtitle(), Modifier.animateItem(placementSpec = Motion.place), selected = f.path in sel, onClick = { if (picking) toggle(f.path) else host.openFile(LOCAL_ID, f.path) }, onLongClick = { toggle(f.path) }, thumb = repo.file(f.path), trailing = {
+                        if (!picking) Box(Modifier.size(36.dp).springClick({ host.showMenu(fileMenu(ctx, host, repo, f, onSelect = { toggle(f.path) }), f.path) }).clip(CircleShape), contentAlignment = Alignment.Center) {
                             ZIcon(R.drawable.ic_more_horizontal, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    }
+                    })
                 }
             }
         }

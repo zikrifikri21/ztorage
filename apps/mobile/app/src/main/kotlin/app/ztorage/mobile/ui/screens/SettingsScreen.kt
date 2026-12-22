@@ -38,7 +38,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 private const val REPO = "https://github.com/zikrifikri21/ztorage"
 
 @Composable
-fun SettingsScreen(contentPadding: PaddingValues) {
+fun SettingsScreen(contentPadding: PaddingValues, onOpenLink: () -> Unit = {}) {
     val ctx = LocalContext.current
     val theme by Prefs.theme.collectAsState()
     val hidden by Prefs.showHidden.collectAsState()
@@ -62,6 +62,10 @@ fun SettingsScreen(contentPadding: PaddingValues) {
                 }
                 Toggle(hidden, Prefs::setShowHidden)
             }
+        }
+        Card(Modifier.springClick(onOpenLink, pressedScale = 0.98f)) {
+            Label("Send to device")
+            Sub("Transfer files to your other phones and computers over Wi-Fi. Local only.")
         }
         Card(Modifier.springClick({ runCatching { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }, pressedScale = 0.98f)) {
             Label("Storage access")

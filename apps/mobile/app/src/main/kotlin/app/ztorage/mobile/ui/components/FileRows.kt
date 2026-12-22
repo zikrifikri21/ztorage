@@ -75,11 +75,12 @@ fun FileRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
     trailing: (@Composable () -> Unit)? = null,
+    thumb: java.io.File? = null,
 ) {
     Selectable(selected, modifier.fillMaxWidth().padding(horizontal = 12.dp), onClick, onLongClick, Alignment.CenterEnd, item.path) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (item.isDir) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { ZIcon(R.drawable.ic_folder, tint = FolderBlue, size = 26.dp) }
-            else FileTile(item)
+            else FileTile(item, thumb = thumb)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(item.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

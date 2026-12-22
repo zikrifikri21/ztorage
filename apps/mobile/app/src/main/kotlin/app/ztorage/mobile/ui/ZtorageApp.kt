@@ -57,6 +57,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
@@ -99,6 +100,13 @@ import app.ztorage.mobile.ui.screens.CloudScreen
 import app.ztorage.mobile.ui.screens.DetailSheet
 import app.ztorage.mobile.ui.screens.FolderScreen
 import app.ztorage.mobile.ui.screens.HomeScreen
+import app.ztorage.mobile.ui.screens.LinkScreen
+import app.ztorage.mobile.ui.screens.TransferScreen
+import app.ztorage.mobile.ui.screens.receiveDir
+import app.ztorage.mobile.data.LinkEvent
+import app.ztorage.mobile.data.LinkFile
+import app.ztorage.mobile.data.Links
+import app.ztorage.mobile.ui.components.formatSize
 import app.ztorage.mobile.ui.screens.SearchScreen
 import app.ztorage.mobile.ui.screens.SettingsScreen
 import app.ztorage.mobile.ui.theme.Lime
@@ -129,7 +137,9 @@ class DetailViewModel : ViewModel() {
 fun ZtorageApp() = StorageAccessGate { ZtorageMain() }
 
 private class NameReq(val title: String, val hint: String, val initial: String, val confirm: String, val onDone: (String) -> Unit)
-private class YesNoReq(val title: String, val message: String, val confirm: String, val destructive: Boolean, val onYes: () -> Unit)
+private class YesNoReq(val title: String, val message: String, val confirm: String, val destructive: Boolean, val onYes: () -> Unit, val onNo: (() -> Unit)? = null)
+/** A transfer overlay: sending to [peerId], or receiving [incoming] from it. */
+private class XferReq(val peerId: String, val peerName: String, val incoming: List<LinkFile>?, val preset: List<String>? = null)
 private data class NavKey(val tab: Int, val entry: String?, val depth: Int)
 
 // Stack entries are "F|sourceId|path" (folder) or "S|sourceId|path" (search under that folder).
@@ -155,12 +165,17 @@ private fun ZtorageMain() {
     var addConn by rememberSaveable { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf<List<MenuItem>?>(null) }
+    var menuAt by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) } // where the open menu grows from; set once per open
+    var touch by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) } // last finger-down: menus open beside it
     LaunchedEffect(menu) { if (menu == null) MenuFocus.path = null }
     var nameReq by remember { mutableStateOf<NameReq?>(null) }
     var yesNo by remember { mutableStateOf<YesNoReq?>(null) }
     var abar by remember { mutableStateOf<ActionBar?>(null) }
     var immersive by remember { mutableStateOf(false) }
     var uploadTo by remember { mutableStateOf(LOCAL_ID to "/") }
+    var linkOpen by rememberSaveable { mutableStateOf(false) }
+    var xfer by remember { mutableStateOf<XferReq?>(null) }
+    var pendingSend by remember { mutableStateOf<List<String>?>(null) }
 
     val stack = if (tab == 1) files else cloud
     val top = if (tab == 1 || tab == 2) stack.lastOrNull() else null
@@ -185,6 +200,19 @@ private fun ZtorageMain() {
     // a removed connection must not stay on the Cloud stack
     LaunchedEffect(conns) { cloud = cloud.filter { e -> conns.any { it.id == e.split("|", limit = 3)[1] } } }
 
+    // an incoming offer needs the user's consent before anything is written
+    LaunchedEffect(Unit) { Links.repo.start() } // listen + announce from launch so peers can reach us
+    LaunchedEffect(Unit) {
+        Links.repo.events.collect { e ->
+            if (e is LinkEvent.Offer) {
+                val total = e.files.sumOf { it.size }
+                yesNo = YesNoReq("Receive ${e.files.size} file${if (e.files.size == 1) "" else "s"}?", "${e.peerName} wants to send ${formatSize(total)}. Saved to Downloads/Ztorage.", "Receive", false,
+                    onYes = { Links.repo.respond(e.offerId, true, receiveDir()); xfer = XferReq("", e.peerName, e.files) },
+                    onNo = { Links.repo.respond(e.offerId, false, "") })
+            }
+        }
+    }
+    LaunchedEffect(Unit) { Links.repo.error.collect { it?.let { m -> toast = m; Links.repo.clearError() } } }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
     val say: (String) -> Unit = { toast = it }
     val host = remember {
@@ -193,11 +221,13 @@ private fun ZtorageMain() {
             override fun openFolder(sourceId: String, path: String) = push('F', sourceId, path)
             override fun openSearch(sourceId: String, path: String) = push('S', sourceId, path)
             override fun showDetail(sourceId: String, path: String) = detailVm.open(sourceId, path)
-            override fun showMenu(items: List<MenuItem>, target: String?) { MenuFocus.path = target; menu = items }
+            override fun showMenu(items: List<MenuItem>, target: String?) { MenuFocus.path = target; menuAt = touch; menu = items }
             override fun askName(title: String, hint: String, initial: String, confirm: String, onDone: (String) -> Unit) { nameReq = NameReq(title, hint, initial, confirm, onDone) }
             override fun confirm(title: String, message: String, confirm: String, destructive: Boolean, onYes: () -> Unit) { yesNo = YesNoReq(title, message, confirm, destructive, onYes) }
             override fun setActionBar(bar: ActionBar?) { abar = bar }
             override fun setImmersive(on: Boolean) { immersive = on }
+            // the app speaks virtual paths ("/Download/a.jpg"); the link engine needs the real file on disk
+            override fun sendToDevice(paths: List<String>) { pendingSend = paths.map { Repository.storage.file(it).path }; linkOpen = true }
             override fun openFile(sourceId: String, path: String) {
                 scope.launch {
                     val repo = Repository.repo(sourceId) ?: return@launch
@@ -214,7 +244,9 @@ private fun ZtorageMain() {
     BackHandler(enabled = true) {
         when {
             nameReq != null -> nameReq = null
-            yesNo != null -> yesNo = null
+            yesNo != null -> { yesNo?.onNo?.invoke(); yesNo = null }
+            xfer != null -> { Links.repo.cancel(); xfer = null }
+            linkOpen -> linkOpen = false
             addConn -> addConn = false
             menu != null -> menu = null
             detail != null -> detailVm.close()
@@ -252,7 +284,9 @@ private fun ZtorageMain() {
     val topBarShown = !immersive && (tab == 1 || tab == 2) && parts?.get(0) != "S" && (inFolder || tab == 1)
     val target = if (tab == 0) LOCAL_ID to "/" else topSrc to topPath
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).pointerInput(Unit) {
+        awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); e.changes.firstOrNull { it.pressed }?.let { touch = it.position } } }
+    }) {
         // Everything glass refracts lives in this layer; glass controls are siblings drawn above it.
         Box(Modifier.fillMaxSize().then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier).layerBackdrop(backdrop)) {
             AnimatedContent(NavKey(tab, top, stack.size), label = "nav", transitionSpec = {
@@ -270,7 +304,7 @@ private fun ZtorageMain() {
                 val padNoBar = PaddingValues(top = bars.calculateTopPadding() + 16.dp, bottom = contentPadding.calculateBottomPadding())
                 when {
                     k.tab == 0 -> HomeScreen(padNoBar, host)
-                    k.tab == 3 -> SettingsScreen(padNoBar)
+                    k.tab == 3 -> SettingsScreen(padNoBar) { linkOpen = true }
                     p == null -> CloudScreen(padNoBar, host) { addConn = true }
                     p[0] == "S" -> SearchScreen(p[1], p[2], contentPadding, host)
                     else -> FolderScreen(p[1], p[2], contentPadding, host)
@@ -302,6 +336,10 @@ private fun ZtorageMain() {
 
         var lastBar by remember { mutableStateOf<ActionBar?>(null) }
         abar?.let { lastBar = it }
+        // while selecting, "Send" takes the + button's place (same spot, just above the action bar)
+        AnimatedVisibility(abar?.topAction != null, Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = navBar + 92.dp), enter = morphIn(TransformOrigin(1f, 1f)), exit = morphOut(TransformOrigin(1f, 1f))) {
+            lastBar?.topAction?.let { a -> GlassButton(backdrop, a.onClick, size = 56.dp, tint = Lime, alpha = 0.9f) { ZIcon(a.icon, tint = Color.Black, size = 24.dp) } }
+        }
         AnimatedVisibility(abar != null, Modifier.align(Alignment.BottomCenter).padding(bottom = navBar + aboveTabs, start = 20.dp, end = 20.dp), enter = morphIn(TransformOrigin(0.5f, 1f)), exit = morphOut(TransformOrigin(0.5f, 1f))) {
             lastBar?.let { ActionBarView(backdrop, it) }
         }
@@ -330,6 +368,7 @@ private fun ZtorageMain() {
                                 scope.launch { Repository.repo(target.first)?.createFile(target.second, n)?.message()?.let(say) }
                             }
                         }
+                        FabAction(backdrop, "Send to Device", R.drawable.ic_share) { fabOpen = false; linkOpen = true }
                         FabAction(backdrop, "Upload File", R.drawable.ic_upload) { fabOpen = false; uploadTo = target; picker.launch("*/*") }
                         FabAction(backdrop, "New Folder", R.drawable.ic_folder_plus) {
                             fabOpen = false
@@ -349,13 +388,16 @@ private fun ZtorageMain() {
         AnimatedVisibility(toast != null, Modifier.align(Alignment.BottomCenter).padding(bottom = navBar + aboveTabs + 8.dp + if (abar != null) 64.dp else 0.dp),
             enter = morphIn(TransformOrigin(0.5f, 1f)), exit = morphOut(TransformOrigin(0.5f, 1f))) { GlassToast(backdrop, lastToast) }
 
-        GlassMenu(backdrop, menu, top = bars.calculateTopPadding() + 64.dp, onDismiss = { menu = null })
+        if (linkOpen) LinkScreen(Links.repo, onSend = { p -> xfer = XferReq(p.id, p.name, null, pendingSend) }, onBack = { linkOpen = false; pendingSend = null }, onToast = say)
+        xfer?.let { x -> TransferScreen(Links.repo, x.peerId, x.peerName, x.incoming, x.preset) { Links.repo.cancel(); xfer = null; if (x.preset != null) { pendingSend = null; linkOpen = false } } }
+
+        GlassMenu(backdrop, menu, menuAt, onDismiss = { menu = null })
 
         nameReq?.let { r ->
             GlassNameDialog(backdrop, r.title, r.hint, r.confirm, onConfirm = { nameReq = null; r.onDone(it) }, onDismiss = { nameReq = null }, initial = r.initial)
         }
         yesNo?.let { r ->
-            GlassConfirmDialog(backdrop, r.title, r.message, r.confirm, r.destructive, onConfirm = { yesNo = null; r.onYes() }, onDismiss = { yesNo = null })
+            GlassConfirmDialog(backdrop, r.title, r.message, r.confirm, r.destructive, onConfirm = { yesNo = null; r.onYes() }, onDismiss = { r.onNo?.invoke(); yesNo = null })
         }
         if (addConn) AddConnectionDialog(backdrop, onDismiss = { addConn = false }, onSaved = { addConn = false; say("Connection saved") })
     }
@@ -432,7 +474,7 @@ private fun openWithApp(ctx: Context, file: File): String? {
 }
 
 /** Copies a picked document into the cache under its display name so the engine can upload it. */
-private fun copyToCache(ctx: Context, uri: Uri): String? = runCatching {
+internal fun copyToCache(ctx: Context, uri: Uri): String? = runCatching {
     val name = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file-${System.currentTimeMillis()}"
     val dir = File(ctx.cacheDir, "uploads").apply { mkdirs() }

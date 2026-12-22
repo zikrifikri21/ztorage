@@ -79,6 +79,8 @@ import app.ztorage.mobile.ui.components.Motion
 import app.ztorage.mobile.ui.components.SkeletonGrid
 import app.ztorage.mobile.ui.components.SkeletonRows
 import app.ztorage.mobile.ui.components.Selectable
+import app.ztorage.mobile.ui.components.FileThumb
+import app.ztorage.mobile.ui.components.hasThumb
 import app.ztorage.mobile.ui.components.ZIcon
 import app.ztorage.mobile.ui.components.extColor
 import app.ztorage.mobile.ui.components.formatSize
@@ -144,7 +146,7 @@ class FolderViewModel(val repo: StorageRepository?, private val path: String) : 
 }
 
 /** Which folder screen last put up an action bar / immersive mode, so a screen that is going away does not clear its successor's. */
-private var barOwner: Any? = null
+internal var barOwner: Any? = null
 
 @Composable
 fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, host: ShellActions) {
@@ -167,7 +169,7 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
         host.setImmersive(picking)
         host.setActionBar(when {
             repo == null -> null
-            picking -> selectionBar(ctx, host, repo, vm, all.filter { it.path in sel }, all.size)
+            picking -> selectionBar(ctx, host, repo, all.filter { it.path in sel }, all.size, vm::clear) { vm.select(vm.state.value.listing?.let { (it.folders + it.files).map { f -> f.path } }.orEmpty()) }
             clip != null -> pasteBar(host, repo, path, clip!!.paths.size)
             else -> null
         })
@@ -191,7 +193,8 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
         if (l == null) {
             if (ui.error != null) Box(bg.padding(top = top), contentAlignment = Alignment.Center) {
                 Text(ui.error!!, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
-            } else Column(bg.padding(top = top), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            } else if (repo?.source?.isLocal == true) Box(bg) // phone storage answers in ms: no skeleton, only cloud waits on a network
+            else Column(bg.padding(top = top), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Bone(Modifier.padding(horizontal = 20.dp, vertical = 8.dp).width(180.dp).height(30.dp))
                 if (grid) SkeletonGrid() else SkeletonRows()
             }
@@ -239,7 +242,10 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
                     items(l.files, key = { it.path }) { f ->
                         Selectable(f.path in sel, Modifier.animateItem(placementSpec = Motion.place), { tap(f) }, { hold(f) }, path = f.path) {
                             Column(Modifier.padding(4.dp)) {
-                                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(extColor(f.extension).copy(alpha = 0.10f)), contentAlignment = Alignment.Center) { FileTile(f, size = 52.dp) }
+                                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(extColor(f.extension).copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+                                    val th = repo?.takeIf { it.source.isLocal }?.file(f.path)
+                                    if (th != null && hasThumb(f.extension)) FileThumb(th, f.extension, 360, Modifier.fillMaxSize()) { FileTile(f, size = 52.dp) } else FileTile(f, size = 52.dp)
+                                }
                                 Text(f.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                                 Text("${formatSize(f.size)} • ${f.extension.uppercase()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
@@ -251,11 +257,11 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
                     item { header() }
                     item { empty() }
                     items(all, key = { it.path }) { f ->
-                        FileRow(f, f.subtitle(), Modifier.animateItem(placementSpec = Motion.place), f.path in sel, { tap(f) }, { hold(f) }) {
+                        FileRow(f, f.subtitle(), Modifier.animateItem(placementSpec = Motion.place), f.path in sel, { tap(f) }, { hold(f) }, thumb = repo?.takeIf { it.source.isLocal }?.file(f.path), trailing = {
                             if (!picking) Box(Modifier.size(36.dp).springClick({ more(f) }).clip(CircleShape), contentAlignment = Alignment.Center) {
                                 ZIcon(R.drawable.ic_more_horizontal, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                        }
+                        })
                     }
                 }
             }
@@ -263,18 +269,22 @@ fun FolderScreen(sourceId: String, path: String, contentPadding: PaddingValues, 
     }
 }
 
-private fun selectionBar(ctx: android.content.Context, host: ShellActions, repo: StorageRepository, vm: FolderViewModel, items: List<FileItem>, total: Int): ActionBar {
+internal fun selectionBar(ctx: android.content.Context, host: ShellActions, repo: StorageRepository, items: List<FileItem>, total: Int, clear: () -> Unit, selectAll: () -> Unit): ActionBar {
     val paths = items.map { it.path }
     val local = repo.source.isLocal
     return ActionBar("${items.size} selected", buildList {
-        if (local && items.none { it.isDir }) add(BarAction(R.drawable.ic_share, "Share") { share(ctx, host, repo, paths) { vm.clear() } })
-        if (!local) add(BarAction(R.drawable.ic_download, "Download") { download(host, repo, paths); vm.clear() })
-        add(BarAction(R.drawable.ic_copy, "Copy") { Clipboard.copy(repo.source, paths); vm.clear(); host.toast("${paths.size} copied") })
-        add(BarAction(R.drawable.ic_scissors, "Cut") { Clipboard.cut(repo.source, paths); vm.clear(); host.toast("${paths.size} cut") })
-        if (items.size == 1) add(BarAction(R.drawable.ic_edit, "Rename") { rename(host, repo, items[0]); vm.clear() })
-        if (items.size < total) add(BarAction(R.drawable.ic_select_all, "Select all") { vm.select(vm.state.value.listing?.let { (it.folders + it.files).map { f -> f.path } }.orEmpty()) })
-        add(BarAction(R.drawable.ic_trash, "Delete", destructive = true) { delete(host, repo, paths) { vm.clear() } })
-    }, onClose = vm::clear)
+        if (!local) add(BarAction(R.drawable.ic_download, "Download") { download(host, repo, paths); clear() })
+        add(BarAction(R.drawable.ic_copy, "Copy") { Clipboard.copy(repo.source, paths); clear(); host.toast("${paths.size} copied") })
+        add(BarAction(R.drawable.ic_scissors, "Cut") { Clipboard.cut(repo.source, paths); clear(); host.toast("${paths.size} cut") })
+        if (items.size == 1) add(BarAction(R.drawable.ic_edit, "Rename") { rename(host, repo, items[0]); clear() })
+        if (items.size < total) add(BarAction(R.drawable.ic_select_all, "Select all") { selectAll() })
+        add(BarAction(R.drawable.ic_trash, "Delete", destructive = true) { delete(host, repo, paths) { clear() } })
+    }, onClose = clear, topAction = if (!local) null else BarAction(R.drawable.ic_share, "Send") {
+        host.showMenu(buildList {
+            add(MenuItem("Send with Ztorage") { host.sendToDevice(paths); clear() })
+            if (items.none { it.isDir }) add(MenuItem("Share…") { share(ctx, host, repo, paths) { clear() } })
+        })
+    })
 }
 
 private fun pasteBar(host: ShellActions, repo: StorageRepository, dir: String, n: Int) =

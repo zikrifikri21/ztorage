@@ -5,7 +5,7 @@ use crate::{
     icons::icon,
     ui::{self, Kind},
 };
-use egui::{Align, Align2, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Align, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
 
 impl App {
     /// A split panel with no storage open yet: just pick one.
@@ -98,12 +98,9 @@ impl App {
                                             });
                                             let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
                                             ui.painter().circle_filled(r.center(), 18.0, p.muted);
-                                            ui.painter().text(
-                                                r.center(),
-                                                Align2::CENTER_CENTER,
-                                                label.chars().next().unwrap_or('?').to_uppercase().to_string(),
-                                                FontId::proportional(14.0),
-                                                p.foreground,
+                                            ui.put(
+                                                egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)),
+                                                crate::icons::icon("grip", 20.0, p.foreground),
                                             );
                                         });
                                         ui.add_space(6.0);
@@ -121,6 +118,17 @@ impl App {
                                 });
                                 ui.data_mut(|d| d.insert_temp(key, fr.response.rect));
                                 // drag the card to split; right-click for the menu
+                                if d.as_ref().is_some_and(|d| d.hovered())
+                                    && self.card_drag.is_none()
+                                    && ui.ctx().output(|o| o.cursor_icon) == egui::CursorIcon::Default
+                                {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                }
+                                if self.card_drag.as_deref() == Some(c.id.as_str()) {
+                                    // the card being carried stays behind as a faded slot
+                                    let k = ui.ctx().animate_bool_with_time(key.with("lift"), true, 0.15);
+                                    ui.painter().rect_filled(fr.response.rect, 12.0, p.background.gamma_multiply(0.55 * k));
+                                }
                                 if d.is_some_and(|d| crate::split::drag_moved(&d)) {
                                     self.card_drag.get_or_insert_with(|| c.id.clone());
                                 }

@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Prefs.init(this)
         ConnectionStore.init(this)
+        app.ztorage.mobile.data.Links.install(this)
         setContent {
             val mode by Prefs.theme.collectAsState()
             ZtorageTheme(dark = when (mode) { ThemeMode.System -> isSystemInDarkTheme(); ThemeMode.Light -> false; ThemeMode.Dark -> true }) { ZtorageApp() }

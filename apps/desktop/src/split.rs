@@ -1,6 +1,6 @@
 //! Split view: a responsive grid of panels, plus snap-style drag of a storage card onto a layout.
 use crate::app::*;
-use egui::{Align2, FontId, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
 /// Panel rectangles for `n` panels wanting `pref` columns in `area`. Too narrow → fewer columns (4 in a row becomes 2×2),
 /// too short → fewer rows. Returns the rects of the panels that fit; the last row shares its width equally.
@@ -124,15 +124,22 @@ impl App {
     /// While a storage card is dragged: a palette of layouts at the top (like Windows snap layouts) and the panels themselves
     /// are drop targets. The preview shows where the storage will land.
     fn snap_drag(&mut self, ctx: &egui::Context, area: Rect, rects: &[Rect]) {
-        let Some(id) = self.card_drag.clone() else { return };
+        let Some(id) = self.card_drag.clone() else {
+            ctx.animate_bool_with_time(Id::NULL.with("snap_in"), false, 0.0);
+            return;
+        };
         let p = self.palette;
         let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
         ctx.request_repaint();
         let lp = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("snap")));
         let (tw, th, gap) = (84.0, 56.0, 10.0);
         let total = SNAPS.len() as f32 * tw + (SNAPS.len() as f32 + 1.0) * gap;
-        let bar = Rect::from_min_size(pos2(area.center().x - total / 2.0, area.top() + 12.0), vec2(total, th + gap * 2.0));
-        lp.rect(bar, 12.0, p.card, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        let k = ctx.animate_bool_with_time(Id::NULL.with("snap_in"), true, 0.18); // 0 → 1 while the layout bar slides down
+        let ease = 1.0 - (1.0 - k).powi(3);
+        let bar =
+            Rect::from_min_size(pos2(area.center().x - total / 2.0, area.top() + 12.0 - (1.0 - ease) * 24.0), vec2(total, th + gap * 2.0));
+        lp.rect(bar, 12.0, p.card.gamma_multiply(ease), Stroke::new(1.0, p.border.gamma_multiply(ease)), StrokeKind::Inside);
         let mut target: Option<(usize, usize, usize, Rect)> = None; // panels, cols, cell, preview rect
         for (t, &(n, cols)) in SNAPS.iter().enumerate() {
             let thumb = Rect::from_min_size(pos2(bar.left() + gap + t as f32 * (tw + gap), bar.top() + gap), vec2(tw, th));
@@ -159,10 +166,19 @@ impl App {
             lp.rect(prev.shrink(6.0), 12.0, p.primary.gamma_multiply(0.12), Stroke::new(2.0, p.primary), StrokeKind::Inside);
         }
         let name = self.conns.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
-        let g = lp.layout_no_wrap(name, FontId::new(12.0, crate::theme::semibold()), p.primary_fg);
-        let rc = Rect::from_min_size(pos + vec2(14.0, 14.0), g.size() + vec2(20.0, 10.0));
-        lp.rect_filled(rc, 6.0, p.primary);
-        lp.galley(rc.min + vec2(10.0, 5.0), g, p.primary_fg);
+        // the carried card: grows in under the pointer, tilted toward the motion, with a soft shadow
+        let sway = ctx.animate_value_with_time(Id::NULL.with("ghost_sway"), ctx.input(|i| i.pointer.delta().x).clamp(-24.0, 24.0), 0.12);
+        let g = lp.layout_no_wrap(name, FontId::new(13.0, crate::theme::semibold()), p.foreground);
+        let size = vec2((g.size().x + 64.0).max(150.0), 52.0) * (0.85 + 0.15 * ease);
+        let rc = Rect::from_center_size(pos + vec2(sway * 0.8, 6.0), size);
+        for (grow, a) in [(10.0, 10u8), (6.0, 16), (3.0, 24)] {
+            lp.rect_filled(rc.translate(vec2(0.0, 6.0)).expand(grow), 14.0 + grow, Color32::from_black_alpha(a));
+        }
+        lp.rect(rc, 12.0, p.card, Stroke::new(2.0, p.primary), StrokeKind::Inside);
+        for (dx, dy) in [(-3.5, -6.0), (3.5, -6.0), (-3.5, 0.0), (3.5, 0.0), (-3.5, 6.0), (3.5, 6.0)] {
+            lp.circle_filled(rc.left_center() + vec2(18.0 + dx, dy), 1.6, p.muted_fg);
+        }
+        lp.galley(pos2(rc.left() + 36.0, rc.center().y - g.size().y / 2.0), g, p.foreground);
         if target.is_none() {
             lp.text(
                 Pos2::new(area.center().x, bar.bottom() + 14.0),

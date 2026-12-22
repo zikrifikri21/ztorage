@@ -495,6 +495,7 @@ impl Default for Pane {
 pub enum Page {
     Browse,
     Settings,
+    Devices,
 }
 
 /// User-tunable look, saved to settings.json.
@@ -505,10 +506,12 @@ pub struct Settings {
     pub card_w: f32,
     pub lift: f32,
     pub folder: [u8; 3],
+    /// Where received files go; empty means Downloads/Ztorage.
+    pub receive: String,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { cards: false, card_w: 180.0, lift: 22.0, folder: [0x2d, 0x8a, 0xe6] }
+        Self { cards: false, card_w: 180.0, lift: 22.0, folder: [0x2d, 0x8a, 0xe6], receive: String::new() }
     }
 }
 
@@ -575,6 +578,7 @@ pub struct App {
     pub thumbs: Thumbs,
     /// Cached registry state for the Settings page.
     pub default_handler: Option<bool>,
+    pub dev: crate::devices::State,
 }
 
 impl App {
@@ -625,7 +629,12 @@ impl App {
             jobs: HashMap::new(),
             thumbs: Thumbs::default(),
             default_handler: None,
+            dev: Default::default(),
         };
+        match crate::link_backend::LinkBackend::start(app.receive_dir()) {
+            Ok(b) => app.dev.backend = Some(std::sync::Arc::new(b)),
+            Err(e) => eprintln!("device transfer unavailable: {e}"),
+        }
         theme::apply(&app.ctx, &app.palette);
         app.palette = theme::palette(app.dark);
         app.scan_drives();
@@ -1571,7 +1580,8 @@ impl App {
         Panel::left("sidebar")
             .exact_size(w)
             .resizable(false)
-            .frame(Frame::new().fill(p.sidebar).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::same(8)))
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::same(8)))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
@@ -1592,6 +1602,9 @@ impl App {
                 if self.nav_item(ui, "dashboard", "Overview", self.page == Page::Browse && self.p.cur.is_none()).clicked() {
                     self.page = Page::Browse;
                     self.go_home();
+                }
+                if self.nav_item(ui, "smartphone", "Devices", self.page == Page::Devices).clicked() {
+                    self.page = Page::Devices;
                 }
                 ui.add_space(6.0);
                 if self.sidebar_open {
@@ -1679,7 +1692,8 @@ impl App {
         self.crumb_rects.clear();
         Panel::top("bar")
             .exact_size(52.0)
-            .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)))
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     if ui::icon_button(
@@ -1693,7 +1707,7 @@ impl App {
                     {
                         self.sidebar_open = !self.sidebar_open;
                     }
-                    if self.panes.len() == 1 || self.page == Page::Settings {
+                    if self.panes.len() == 1 || self.page != Page::Browse {
                         self.breadcrumb(ui);
                     }
                     if self.page == Page::Browse {
@@ -1742,8 +1756,8 @@ impl App {
             icon("chevron-right", 14.0, p.muted_fg).paint_at(ui, r);
         };
         ui.spacing_mut().item_spacing.x = 6.0;
-        if self.page == Page::Settings {
-            ui.label(RichText::new("Settings").color(p.foreground));
+        if self.page != Page::Browse {
+            ui.label(RichText::new(if self.page == Page::Settings { "Settings" } else { "Devices" }).color(p.foreground));
             return;
         }
         if self.path_edit.is_some() && self.cur_i == self.active && self.p.cur.is_some() {
@@ -1872,14 +1886,21 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.run_native();
         self.drain();
+        self.link_tick();
         self.watch_drag_out(); // before the widgets: leaving the window may end their drag
         self.shortcuts(&ctx);
         self.sidebar(ui);
         self.top_bar(ui);
         CentralPanel::default().frame(Frame::new().fill(self.palette.background)).show(ui, |ui| match self.page {
             Page::Settings => self.settings_view(ui),
+            Page::Devices => self.devices_view(ui),
             Page::Browse => self.panes_view(ui),
         });
+        // One border per edge: sidebar's right edge and the top bar's bottom edge (each panel boxing itself doubled the corner).
+        let (full, sw) = (ctx.content_rect(), if self.sidebar_open { 248.0 } else { 60.0 });
+        let line = Stroke::new(1.0, self.palette.border);
+        ui.painter().vline(full.left() + sw - 0.5, full.y_range(), line);
+        ui.painter().hline(full.left() + sw..=full.right(), full.top() + 52.0 - 0.5, line);
         self.card_menu_view(&ctx);
         self.dialogs(&ctx);
         self.toasts_view(&ctx);

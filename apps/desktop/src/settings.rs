@@ -1,5 +1,5 @@
 //! Settings page: how the card view looks.
-use crate::{app::*, cards, core, local::shell, ui};
+use crate::{app::*, cards, core, local::shell, theme::Palette, ui};
 use egui::{Frame, Margin, RichText, ScrollArea, Slider, Ui};
 
 impl App {
@@ -16,24 +16,45 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 12.0;
                     ui.label(ui::strong("File view").size(16.0));
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.settings.cards, false, "List");
-                        ui.selectable_value(&mut self.settings.cards, true, "Cards");
-                    });
+                    ui.label(ui::muted(&p, "How folders and files are laid out."));
                     ui.add_space(4.0);
-                    ui.label(ui::strong("Card size").size(14.0));
-                    ui.add(Slider::new(&mut self.settings.card_w, 140.0..=260.0).suffix(" px"));
-                    ui.label(ui::strong("Hover lift").size(14.0));
-                    ui.add(Slider::new(&mut self.settings.lift, 0.0..=45.0).suffix(" px"));
-                    ui.label(ui::strong("Folder color").size(14.0));
-                    ui.horizontal(|ui| {
-                        ui.color_edit_button_srgb(&mut self.settings.folder);
+                    row(ui, &p, "Layout", "List is compact, cards show thumbnails.", |ui| {
+                        ui.selectable_value(&mut self.settings.cards, true, "Cards");
+                        ui.selectable_value(&mut self.settings.cards, false, "List");
+                    });
+                    row(ui, &p, "Card size", "Width of a card in card view.", |ui| {
+                        ui.spacing_mut().slider_width = 200.0;
+                        ui.add(Slider::new(&mut self.settings.card_w, 80.0..=260.0).suffix(" px"));
+                    });
+                    row(ui, &p, "Hover lift", "How far a card rises under the pointer.", |ui| {
+                        ui.spacing_mut().slider_width = 200.0;
+                        ui.add(Slider::new(&mut self.settings.lift, 0.0..=80.0).suffix(" px"));
+                    });
+                    row(ui, &p, "Folder color", "Tint of folder icons.", |ui| {
                         if ui::button(ui, &p, ui::Kind::Ghost, None, "Reset").clicked() {
                             self.settings = Settings { cards: self.settings.cards, ..Settings::default() };
                         }
+                        ui.color_edit_button_srgb(&mut self.settings.folder);
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.label(ui::muted(&p, "Preview"));
                     cards::paint_sample(ui, &p, &self.settings);
+                });
+                ui.add_space(16.0);
+                card_frame(&p).inner_margin(Margin::same(20)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(ui::strong("Device transfer").size(16.0));
+                    row(ui, &p, "Receive folder", &self.receive_dir().display().to_string(), |ui| {
+                        if ui::button(ui, &p, ui::Kind::Outline, Some("folder"), "Change…").clicked()
+                            && let Some(d) = rfd::FileDialog::new().pick_folder()
+                        {
+                            self.settings.receive = d.display().to_string();
+                            if let Some(b) = &self.dev.backend {
+                                b.set_download_dir(d);
+                            }
+                        }
+                    });
                 });
                 if cfg!(windows) {
                     ui.add_space(16.0);
@@ -53,9 +74,26 @@ impl App {
             });
         });
         let s = &self.settings;
-        let changed = s.cards != before.cards || s.card_w != before.card_w || s.lift != before.lift || s.folder != before.folder;
+        let changed = s.cards != before.cards
+            || s.card_w != before.card_w
+            || s.lift != before.lift
+            || s.folder != before.folder
+            || s.receive != before.receive;
         if (changed && !ui.input(|i| i.pointer.any_down())) || ui.input(|i| i.pointer.any_released()) {
             core::save_settings(&self.settings);
         }
     }
+}
+
+/// One settings line: title and hint on the left, the control on the right.
+fn row(ui: &mut Ui, p: &Palette, title: &str, hint: &str, control: impl FnOnce(&mut Ui)) {
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(ui::strong(title).size(14.0));
+            ui.label(ui::muted(p, hint));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
 }

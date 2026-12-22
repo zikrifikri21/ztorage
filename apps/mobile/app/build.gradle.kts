@@ -11,8 +11,8 @@ android {
         applicationId = "app.ztorage.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.4.0"
+        versionCode = 4
+        versionName = "0.5.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
     }
 
@@ -39,5 +39,8 @@ dependencies {
     implementation(libs.backdrop)
     implementation(libs.coroutines.android)
     implementation(variantOf(libs.jna) { artifactType("aar") })
+    implementation(libs.zxing.core)
+    implementation(libs.code.scanner)
+    testImplementation(libs.junit)
     debugImplementation(libs.compose.ui.tooling)
 }
