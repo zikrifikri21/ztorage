@@ -710,10 +710,20 @@ impl App {
                         item(ui, "folder-up", "Extract here", "", true, Act::Do(Cmd::Extract));
                     }
                     ui.separator();
-                    item(ui, "folder", "Show in Explorer", "", true, Act::Do(Cmd::Reveal));
+                    item(ui, "file", "Copy as path", "", true, Act::Do(Cmd::CopyPath));
+                    item(
+                        ui,
+                        "folder",
+                        if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Explorer" },
+                        "",
+                        true,
+                        Act::Do(Cmd::Reveal),
+                    );
                     item(ui, "columns", "Open terminal here", "", true, Act::Do(Cmd::Terminal));
                     item(ui, "info", "Properties", "", true, Act::Do(Cmd::Properties));
-                    item(ui, "sliders", "More options (Windows)", "Shift+R-click", true, Act::Do(Cmd::More));
+                    if cfg!(windows) {
+                        item(ui, "sliders", "More options (Windows)", "Shift+R-click", true, Act::Do(Cmd::More));
+                    }
                 } else {
                     item(ui, "upload", "Upload files…", "", true, Act::UploadFiles);
                     item(ui, "folder-up", "Upload folder…", "", true, Act::UploadDir);

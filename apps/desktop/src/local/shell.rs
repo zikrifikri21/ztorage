@@ -402,24 +402,45 @@ mod imp {
         Err("This action is only supported on Windows".into())
     }
 
-    pub fn open(_path: &Path) -> Result<(), String> {
-        unsupported()
+    /// Starts a helper detached from the app (its output is discarded), so closing a terminal that launched Ztorage cannot take it down.
+    fn run(cmd: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
+        std::process::Command::new(cmd)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("Could not run {cmd}: {e}"))
     }
 
-    pub fn open_with(_path: &Path) -> Result<(), String> {
-        unsupported()
+    pub fn open(path: &Path) -> Result<(), String> {
+        run(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }, &[path.as_os_str()])
+    }
+
+    pub fn open_with(path: &Path) -> Result<(), String> {
+        open(path)
     }
 
     pub fn properties(_path: &Path) -> Result<(), String> {
         unsupported()
     }
 
-    pub fn reveal_in_explorer(_path: &Path) -> Result<(), String> {
-        unsupported()
+    /// Finder highlights the file; elsewhere the containing folder opens.
+    pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+        if cfg!(target_os = "macos") {
+            return run("open", &["-R".as_ref(), path.as_os_str()]);
+        }
+        open(path.parent().unwrap_or(path))
     }
 
-    pub fn open_terminal(_dir: &Path) -> Result<(), String> {
-        unsupported()
+    pub fn open_terminal(dir: &Path) -> Result<(), String> {
+        if cfg!(target_os = "macos") {
+            return run("open", &["-a".as_ref(), "Terminal".as_ref(), dir.as_os_str()]);
+        }
+        let mut cwd = std::process::Command::new("x-terminal-emulator");
+        cwd.current_dir(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cwd.spawn().map(drop).map_err(|e| format!("Could not open a terminal: {e}"))
     }
 
     pub fn drag_out(_paths: &[PathBuf]) -> Result<(), String> {

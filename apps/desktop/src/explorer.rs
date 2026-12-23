@@ -64,6 +64,7 @@ pub enum Cmd {
     Compress,
     Extract,
     Reveal,
+    CopyPath,
     Terminal,
     Properties,
     More,
@@ -627,6 +628,16 @@ impl App {
             Cmd::OpenWith => self.native.extend(target.map(Native::OpenWith)),
             Cmd::Properties => self.native.extend(target.map(Native::Properties)),
             Cmd::Reveal => self.native.extend(target.map(Native::Reveal)),
+            Cmd::CopyPath => {
+                let list = if paths.is_empty() { target.into_iter().collect() } else { paths };
+                if !list.is_empty() {
+                    // Explorer's "Copy as path" quotes; Finder's "Copy as Pathname" does not
+                    let q = if cfg!(windows) { "\"" } else { "" };
+                    let text = list.iter().map(|p| format!("{q}{}{q}", p.display())).collect::<Vec<_>>().join("\n");
+                    self.ctx.copy_text(text);
+                    self.toast(ToastKind::Info, if list.len() == 1 { "Path copied" } else { "Paths copied" }, "");
+                }
+            }
             Cmd::Terminal => {
                 let dir = target.filter(|p| p.is_dir()).or_else(|| self.local_dir());
                 self.native.extend(dir.map(Native::Terminal));
