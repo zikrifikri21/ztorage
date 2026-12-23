@@ -7076,7 +7076,7 @@ dependencies = [
 
 [[package]]
 name = "ztorage"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7109,7 +7109,7 @@ dependencies = [
 
 [[package]]
 name = "ztorage-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "futures",
@@ -7120,7 +7120,7 @@ dependencies = [
 
 [[package]]
 name = "ztorage-ffi"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "opendal",
  "opendal-http-transport-reqwest",
@@ -7134,7 +7134,7 @@ dependencies = [
 
 [[package]]
 name = "ztorage-link"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "blake3",
  "futures",

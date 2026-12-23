@@ -5,6 +5,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
+### Added
+- Desktop: "Copy as path" in the file context menu.
+- Desktop: local images, videos and PDFs show a thumbnail in the list view too, and on macOS and Linux (QuickLook on macOS). Cloud files keep their icon.
+
+### Fixed
+- Android: Scan QR closed the app in release builds.
+- macOS and Linux: Open, Show in Finder / file manager and Open terminal here did nothing.
+
 ## [0.5.0] - 2026-12-22
 
 Ztorage Link: send files directly between your own devices on the local network.
