@@ -1,6 +1,6 @@
 [package]
 name = "ztorage"
-version = "0.5.1"
+version = "0.6.0"
 description = "One desktop app for all your cloud storage: S3, DigitalOcean Spaces, Google Drive, Dropbox and local folders."
 authors = ["Ztorage contributors"]
 license = "MIT"

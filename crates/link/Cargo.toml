@@ -1,6 +1,6 @@
 [package]
 name = "ztorage-link"
-version = "0.5.1"
+version = "0.6.0"
 description = "Local device-to-device file transfer for Ztorage: pinned mutual TLS, parallel streams, resume."
 authors = ["Ztorage contributors"]
 license = "MIT"

@@ -1,6 +1,6 @@
 [package]
 name = "ztorage-core"
-version = "0.5.1"
+version = "0.6.0"
 description = "Storage engine behind Ztorage: listing, search, transfers and file operations over Apache OpenDAL."
 authors = ["Ztorage contributors"]
 license = "MIT"

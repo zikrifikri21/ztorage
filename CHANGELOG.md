@@ -5,6 +5,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 - Desktop: update from inside the app. Settings → Updates checks GitHub for a newer release when Ztorage starts (or on demand). On Windows "Update now" downloads it, swaps the app and restarts; on macOS and Linux it opens the release page.
 
