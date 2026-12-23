@@ -1,5 +1,5 @@
 //! Settings page: how the card view looks.
-use crate::{app::*, cards, core, local::shell, theme::Palette, ui};
+use crate::{app::*, cards, core, local::shell, theme::Palette, ui, update::State};
 use egui::{Frame, Margin, RichText, ScrollArea, Slider, Ui};
 
 impl App {
@@ -52,6 +52,30 @@ impl App {
                             self.settings.receive = d.display().to_string();
                             if let Some(b) = &self.dev.backend {
                                 b.set_download_dir(d);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+                card_frame(&p).inner_margin(Margin::same(20)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(ui::strong("Updates").size(16.0));
+                    let (hint, label, rel) = match &self.upd {
+                        State::Available(r) => (
+                            format!("Version {} is available.", r.version),
+                            if cfg!(windows) { "Update now" } else { "Download" },
+                            Some(r.clone()),
+                        ),
+                        State::Installing => ("Installing, Ztorage will restart…".into(), "", None),
+                        State::Checking => ("Checking…".into(), "", None),
+                        State::UpToDate => ("You have the latest version.".into(), "Check again", None),
+                        State::Idle => ("Looks for a newer release on GitHub.".into(), "Check for updates", None),
+                    };
+                    row(ui, &p, &format!("Ztorage {}", crate::update::VERSION), &hint, |ui| {
+                        if !label.is_empty() && ui::button(ui, &p, ui::Kind::Outline, None, label).clicked() {
+                            match rel {
+                                Some(r) => self.install_update(r),
+                                None => self.check_updates(true),
                             }
                         }
                     });

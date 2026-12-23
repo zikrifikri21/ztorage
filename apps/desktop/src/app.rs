@@ -266,6 +266,14 @@ pub enum Msg {
         key: String,
         n: usize,
     },
+    Update {
+        manual: bool,
+        res: Result<Option<crate::update::Release>, String>,
+    },
+    Updated {
+        rel: crate::update::Release,
+        res: Result<(), String>,
+    },
 }
 
 #[derive(Clone)]
@@ -526,6 +534,7 @@ pub fn next_run() -> u64 {
 }
 
 pub struct App {
+    pub upd: crate::update::State,
     pub rt: tokio::runtime::Runtime,
     pub tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
@@ -630,7 +639,12 @@ impl App {
             thumbs: Thumbs::default(),
             default_handler: None,
             dev: Default::default(),
+            upd: Default::default(),
         };
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::remove_file(exe.with_extension("old")); // left by the last self-update
+        }
+        app.check_updates(false);
         match crate::link_backend::LinkBackend::start(app.receive_dir()) {
             Ok(b) => app.dev.backend = Some(std::sync::Arc::new(b)),
             Err(e) => eprintln!("device transfer unavailable: {e}"),
@@ -1391,6 +1405,8 @@ impl App {
                 }
                 self.refresh_local(&dirs);
             }
+            Msg::Update { manual, res } => self.on_update(manual, res),
+            Msg::Updated { rel, res } => self.on_updated(rel, res),
             Msg::Peek { key, n } => {
                 self.peeking.remove(&key);
                 self.peek.insert(key, n);

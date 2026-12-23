@@ -16,6 +16,7 @@ mod settings;
 mod split;
 mod theme;
 mod ui;
+mod update;
 
 fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(&include_bytes!("../assets/icon.png")[..]).ok();
