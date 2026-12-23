@@ -431,11 +431,12 @@ impl App {
             if let Some(y) = self.p.scroll_set.take() {
                 sa = sa.vertical_scroll_offset(y);
             }
+            let local_dir = self.local_dir();
             let out = sa.show_rows(ui, ROW_H, n, |ui, range| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let pos = ctx.input(|i| i.pointer.hover_pos());
                 for idx in range {
-                    let e = &self.p.entries[self.p.view[idx]];
+                    let e = &self.p.entries[self.p.view[idx]].clone();
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
                     let on = self.p.sel.contains(&e.path);
                     let drop = self.drop_target.as_deref() == Some(to_abs(&e.path).as_str());
@@ -449,8 +450,21 @@ impl App {
                     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.border));
                     checkbox(ui, &p, pos2(rect.left() + 20.0, rect.center().y), Some(on), false);
                     let ix = rect.left() + CHECK_W + 8.0;
-                    icon(if e.is_dir { "folder" } else { icon_for(&e.name) }, 18.0, p.muted_fg)
-                        .paint_at(ui, Rect::from_center_size(pos2(ix + 9.0, rect.center().y), Vec2::splat(18.0)));
+                    let mark = Rect::from_center_size(pos2(ix + 9.0, rect.center().y), Vec2::splat(18.0));
+                    // local images, videos and PDFs show their picture instead of the icon (cloud keeps the icon)
+                    let pic = local_dir.as_deref().filter(|_| !e.is_dir && ui.is_rect_visible(rect)).and_then(|d| self.thumb(d, e));
+                    if let Some(t) = pic {
+                        let s = t.resolution_vec2();
+                        let fit = s * (24.0 / s.x.max(s.y));
+                        ui.painter().image(
+                            t.id(),
+                            Rect::from_center_size(mark.center(), fit),
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        icon(if e.is_dir { "folder" } else { icon_for(&e.name) }, 18.0, p.muted_fg).paint_at(ui, mark);
+                    }
                     let nw = (loc_x - (ix + 28.0) - 12.0).max(40.0);
                     let g = name_galley(ui.painter(), &e.name, &q, 14.0, p.foreground, nw);
                     if search && loc_w == 0.0 {

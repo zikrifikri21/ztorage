@@ -79,9 +79,34 @@ pub fn thumbnail(path: &Path, px: u32) -> Option<Thumb> {
     }
 }
 
+/// Images are decoded here; on macOS everything else (video, PDF) comes from QuickLook, the same previews Finder shows.
 #[cfg(not(windows))]
-pub fn thumbnail(_path: &Path, _px: u32) -> Option<Thumb> {
-    None
+pub fn thumbnail(path: &Path, px: u32) -> Option<Thumb> {
+    let from_image = |img: image::DynamicImage| {
+        let t = img.thumbnail(px, px).to_rgba8();
+        Thumb { width: t.width(), height: t.height(), rgba: t.into_raw() }
+    };
+    if let Ok(img) = image::open(path) {
+        return Some(from_image(img));
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("ztorage-ql-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let ran = std::process::Command::new("qlmanage")
+        .args(["-t", "-s", &px.to_string(), "-o"])
+        .arg(&dir)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let png = dir.join(format!("{}.png", path.file_name()?.to_string_lossy()));
+    let thumb = if ran { image::open(&png).ok().map(from_image) } else { None };
+    let _ = std::fs::remove_dir_all(&dir);
+    thumb
 }
 
 /// Shell bitmaps are premultiplied BGRA; some have no alpha channel at all (all zero).
