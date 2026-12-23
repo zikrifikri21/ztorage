@@ -503,6 +503,11 @@ impl App {
             return;
         }
         let p = self.palette;
+        // registered before the buttons below, so they keep their clicks; right-click offers New folder, Paste…
+        if !self.p.in_search {
+            let bg = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("list_empty_bg"), egui::Sense::click());
+            self.ctx_menu(&bg, acts);
+        }
         let filtered = !self.p.f.types().is_empty() || self.p.f.from.is_some() || self.p.f.size != SizeFilter::Any;
         let nested = self.p.cur.as_ref().is_some_and(|c| !trim_slash(&c.path).is_empty());
         let (title, hint) = if self.p.in_search {

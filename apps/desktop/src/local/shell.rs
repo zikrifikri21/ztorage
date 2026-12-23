@@ -119,7 +119,7 @@ mod imp {
     use windows::Win32::UI::Shell::{
         BHID_DataObject, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_NOASYNC, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
         SHChangeNotify, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHELLEXECUTEINFOW, SHOP_FILEPATH, SHObjectProperties,
-        SHOpenFolderAndSelectItems, SHOpenWithDialog, SHParseDisplayName, ShellExecuteExW,
+        SHOpenWithDialog, SHParseDisplayName, ShellExecuteExW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_LBUTTONUP};
     use windows::core::{HRESULT, PCWSTR};
@@ -197,10 +197,9 @@ mod imp {
 
     /// Opens an Explorer window with `path` selected.
     pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
-        let _com = Com::new();
-        let pidl = Pidl::new(path)?;
-        // SAFETY: valid pidl; with no children, its parent opens and the item is selected.
-        unsafe { SHOpenFolderAndSelectItems(pidl.0, None, 0) }.map_err(|e| fail(path, e))
+        // Not SHOpenFolderAndSelectItems: it blocks the UI thread until Explorer answers and
+        // fails with E_ABORT (0x80004004) when that window is closed meanwhile.
+        Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn().map(drop).map_err(|e| fail(path, e))
     }
 
     /// Opens Windows Terminal in `dir`, or PowerShell if it is not installed.

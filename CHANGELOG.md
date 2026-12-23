@@ -5,6 +5,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-23
+
+### Fixed
+- Desktop (Windows): "Show in Explorer" no longer freezes the app or ends with "Operation aborted (0x80004004)" when the Explorer window is closed.
+- Desktop: right-click works in an empty folder (New folder, Paste, …).
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
