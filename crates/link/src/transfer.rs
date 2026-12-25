@@ -48,6 +48,10 @@ pub enum Event {
     Finished,
     Failed(String),
     Cancelled,
+    /// The link dropped; the transfer is not over. `attempt` counts the sender's retries (0 on the receiving side).
+    Reconnecting {
+        attempt: u32,
+    },
 }
 
 /// Test hooks (loopback tests inject faults and count payload bytes); defaults are inert.
@@ -71,6 +75,10 @@ impl Default for Hooks {
 const HDR: usize = 5 + 48; // encoded Chunk frame
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL: Duration = Duration::from_secs(60);
+/// A live receiver reports progress every 200 ms; this much silence means the link is dead (TCP alone takes many minutes to notice).
+const SILENCE: Duration = Duration::from_secs(20);
+/// How long a receiver keeps an interrupted transfer open for the same device to come back without asking again.
+const RESUME_WINDOW: Duration = Duration::from_secs(120);
 
 // ---------- positional file I/O ----------
 #[cfg(unix)]
@@ -140,6 +148,11 @@ struct Meter {
     done: AtomicU64,
     total: u64,
     file: Mutex<String>,
+    /// unix ms of the last tick that saw new bytes; lets a failed attempt be timed to its last byte, not to the silence wait
+    moved: AtomicU64,
+}
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 impl Meter {
     /// Stops reporting the moment `stop` fires (a late Progress after Finished/Failed would resurrect a finished transfer in the UI);
@@ -156,11 +169,63 @@ impl Meter {
                 }
                 let now = m.done.load(Relaxed);
                 let inst = now.saturating_sub(last) * 5;
+                if now != last {
+                    m.moved.store(unix_ms(), Relaxed);
+                }
                 last = now;
                 speed = if speed == 0 { inst } else { (speed * 6 + inst * 4) / 10 };
                 let _ = ev.send(Event::Progress { done: now, total: m.total, file: m.file.lock().unwrap().clone(), speed_bps: speed });
             }
         })
+    }
+}
+
+/// One line per attempt in `transfers.log` (set by `LinkNode::start`): who, how much, how long, how fast.
+static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub(crate) fn set_log(p: PathBuf) {
+    let _ = LOG.set(p);
+}
+struct Timed {
+    role: &'static str,
+    peer: String,
+    meter: Arc<Meter>,
+    from: u64,
+    t0: std::time::Instant,
+    t0_ms: u64,
+    ok: bool,
+}
+impl Timed {
+    fn new(role: &'static str, peer: String, meter: &Arc<Meter>) -> Self {
+        Timed {
+            role,
+            peer,
+            meter: meter.clone(),
+            from: meter.done.load(Relaxed),
+            t0: std::time::Instant::now(),
+            t0_ms: unix_ms(),
+            ok: false,
+        }
+    }
+}
+impl Drop for Timed {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let Some(p) = LOG.get() else { return };
+        // a failed attempt ends at its last byte, not after the 20 s wait that noticed the drop
+        let last = self.meter.moved.load(Relaxed);
+        let s = if self.ok || last <= self.t0_ms { self.t0.elapsed().as_secs_f64() } else { (last - self.t0_ms) as f64 / 1000.0 };
+        let b = self.meter.done.load(Relaxed).saturating_sub(self.from) as f64 / 1_048_576.0;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let line = format!(
+            "{at} {} {} {b:.1} MiB in {s:.2}s = {:.1} MiB/s {}\n",
+            self.role,
+            self.peer,
+            b / s.max(0.001),
+            if self.ok { "ok" } else { "failed" }
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = f.write_all(line.as_bytes());
+        }
     }
 }
 
@@ -207,7 +272,7 @@ fn scan(paths: &[PathBuf]) -> Result<Vec<Entry>> {
 }
 
 pub async fn connect(addr: SocketAddr, cfg: &Arc<rustls::ClientConfig>) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    let tcp = timeout(IO_TIMEOUT, TcpStream::connect(addr)).await.map_err(|_| LinkError::Other(format!("cannot reach {addr}")))??;
+    let tcp = timeout(IO_TIMEOUT, TcpStream::connect(addr)).await.map_err(|_| LinkError::Lost(format!("cannot reach {addr}")))??;
     tcp.set_nodelay(true)?;
     Ok(timeout(IO_TIMEOUT, TlsConnector::from(cfg.clone()).connect(server_name(), tcp))
         .await
@@ -239,7 +304,7 @@ pub async fn send_with(
     hooks: Arc<Hooks>,
 ) -> Result<()> {
     let r = tokio::select! {
-        r = send_inner(addr, cfg, name, paths, streams, &ev, &hooks) => r,
+        r = send_attempt(addr, cfg, name, paths, streams, &ev, &hooks) => r,
         _ = cancel.cancelled() => Err(LinkError::Cancelled),
     };
     let _ = ev.send(match &r {
@@ -250,7 +315,8 @@ pub async fn send_with(
     r
 }
 
-async fn send_inner(
+/// One try, without the terminal event: `LinkNode::send` retries and reports.
+pub(crate) async fn send_attempt(
     addr: SocketAddr,
     cfg: Arc<rustls::ClientConfig>,
     name: &str,
@@ -262,12 +328,12 @@ async fn send_inner(
     let entries = Arc::new(tokio::task::spawn_blocking(move || scan(&paths)).await.map_err(join_err)??);
     let specs: Vec<FileSpec> = entries.iter().map(|e| e.spec.clone()).collect();
     let total: u64 = specs.iter().map(|s| s.size).sum();
-    let mut ctl = connect(addr, &cfg).await?;
+    let (mut crd, mut cwr) = tokio::io::split(connect(addr, &cfg).await?);
     let session = u64::from_le_bytes(random_bytes::<8>());
-    Frame::Hello { version: VERSION, name: name.to_string() }.write(&mut ctl).await?;
-    Frame::Offer { session, files: specs.clone() }.write(&mut ctl).await?;
+    Frame::Hello { version: VERSION, name: name.to_string() }.write(&mut cwr).await?;
+    Frame::Offer { session, files: specs.clone() }.write(&mut cwr).await?;
     // the receiver is waiting for a person to press Accept, so no short timeout here
-    let resume = match Frame::read(&mut ctl).await? {
+    let resume = match Frame::read(&mut crd).await? {
         Frame::Accept { resume } => resume,
         Frame::Deny { reason } => return Err(LinkError::Denied(reason)),
         f => return Err(LinkError::Protocol(format!("unexpected {f:?}"))),
@@ -299,10 +365,23 @@ async fn send_inner(
     }
     let live = tasks.iter().filter(|t| !t.2).count();
     let tasks = Arc::new(tasks);
-    let meter = Arc::new(Meter { done: AtomicU64::new(skipped_bytes), total, file: Mutex::new(String::new()) });
+    let meter = Arc::new(Meter { done: AtomicU64::new(skipped_bytes), total, file: Mutex::new(String::new()), moved: AtomicU64::new(0) });
+    let mut timed = Timed::new("send", addr.to_string(), &meter);
     let stop = CancellationToken::new();
     let ticker = meter.spawn_ticker(ev.clone(), stop.clone());
     let _stop = stop.clone().drop_guard();
+    // The receiver's own progress frames drive the meter; the first frame that is not one is its verdict (a JoinSet aborts on drop).
+    let mut verdict = JoinSet::new();
+    let m = meter.clone();
+    verdict.spawn(async move {
+        loop {
+            match timeout(SILENCE, Frame::read(&mut crd)).await {
+                Ok(Ok(Frame::Progress { done })) => m.done.store(done, Relaxed),
+                Ok(r) => break r,
+                Err(_) => break Err(LinkError::Lost("connection lost: the other device stopped answering".into())),
+            }
+        }
+    });
 
     let hashes = Arc::new(Mutex::new(specs.iter().map(|s| vec![[0u8; 32]; nchunks(s.size) as usize]).collect::<Vec<_>>()));
     let remaining: Arc<Vec<AtomicUsize>> = Arc::new(specs.iter().map(|s| AtomicUsize::new(nchunks(s.size) as usize)).collect());
@@ -348,11 +427,10 @@ async fn send_inner(
                 hashes.lock().unwrap()[file as usize][idx as usize] = hash;
                 if !skip {
                     if hooks.sent_chunks.fetch_add(1, Relaxed) >= hooks.drop_after_chunks.load(Relaxed) {
-                        return Err(LinkError::Other("connection dropped (test hook)".into()));
+                        return Err(LinkError::Lost("connection dropped (test hook)".into()));
                     }
                     c.write_all(&buf).await?;
                     hooks.sent_bytes.fetch_add(len as u64, Relaxed);
-                    meter.done.fetch_add(len as u64, Relaxed);
                     *meter.file.lock().unwrap() = e.spec.rel_path.clone();
                 }
                 if remaining[file as usize].fetch_sub(1, Relaxed) == 1 && !skip {
@@ -366,8 +444,15 @@ async fn send_inner(
             Ok::<(), LinkError>(())
         });
     }
-    while let Some(r) = set.join_next().await {
-        r.map_err(join_err)??;
+    loop {
+        tokio::select! {
+            r = set.join_next() => match r {
+                Some(r) => r.map_err(join_err)??,
+                None => break,
+            },
+            // the receiver ended the conversation before we finished sending: refusal, failure or silence
+            Some(v) = verdict.join_next() => return Err(reply_err(v.map_err(join_err)?)),
+        }
     }
 
     let mut out = vec![];
@@ -375,16 +460,27 @@ async fn send_inner(
         out.extend(Frame::FileDone { file: i as u32, hash: combine(hs) }.encode()?);
     }
     out.extend(Frame::Done.encode()?);
-    ctl.write_all(&out).await?;
-    ctl.flush().await?;
-    let reply = Frame::read(&mut ctl).await?;
+    cwr.write_all(&out).await?;
+    cwr.flush().await?;
+    let reply = verdict.join_next().await.ok_or_else(|| LinkError::Other("lost the receiver's reply".into()))?.map_err(join_err)?;
     stop.cancel();
     let _ = ticker.await; // no Progress may follow the terminal event
     match reply {
-        Frame::Done => Ok(()),
-        Frame::Deny { reason } => Err(LinkError::Denied(reason)),
-        Frame::Cancel => Err(LinkError::Cancelled),
-        f => Err(LinkError::Protocol(format!("unexpected {f:?}"))),
+        Ok(Frame::Done) => {
+            timed.ok = true;
+            Ok(())
+        }
+        r => Err(reply_err(r)),
+    }
+}
+
+/// What the receiver's last word on the control connection means for the sender.
+fn reply_err(r: Result<Frame>) -> LinkError {
+    match r {
+        Ok(Frame::Deny { reason }) => LinkError::Denied(reason),
+        Ok(Frame::Cancel) => LinkError::Cancelled,
+        Ok(f) => LinkError::Protocol(format!("unexpected {f:?}")),
+        Err(e) => e,
     }
 }
 
@@ -421,6 +517,9 @@ pub struct Server {
     trusted: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pair: Option<PairHandler>,
     sessions: Mutex<HashMap<u64, Arc<Session>>>,
+    /// Transfers whose link dropped: peer fingerprint -> (what was offered, when). The same device offering the same files again
+    /// within RESUME_WINDOW continues without a new consent prompt.
+    interrupted: Mutex<HashMap<String, (Vec<FileSpec>, tokio::time::Instant)>>,
 }
 
 pub async fn serve(listener: TcpListener, cfg: Arc<rustls::ServerConfig>, dest: PathBuf, decide: Decide, ev: Sender) -> Result<()> {
@@ -436,7 +535,7 @@ impl Server {
         trusted: Arc<dyn Fn(&str) -> bool + Send + Sync>,
         pair: Option<PairHandler>,
     ) -> Arc<Self> {
-        Arc::new(Self { dest, decide, ev, trusted, pair, sessions: Mutex::new(HashMap::new()) })
+        Arc::new(Self { dest, decide, ev, trusted, pair, sessions: Mutex::new(HashMap::new()), interrupted: Mutex::new(HashMap::new()) })
     }
 
     pub async fn run(self: Arc<Self>, listener: TcpListener, cfg: Arc<rustls::ServerConfig>) -> Result<()> {
@@ -496,7 +595,12 @@ impl Server {
         }
     }
 
-    async fn control<S: AsyncRead + AsyncWrite + Unpin>(self: &Arc<Self>, mut tls: S, fp: String, name: String) -> Result<()> {
+    async fn control<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        self: &Arc<Self>,
+        mut tls: S,
+        fp: String,
+        name: String,
+    ) -> Result<()> {
         let (session, specs) =
             match timeout(IO_TIMEOUT, Frame::read(&mut tls)).await.map_err(|_| LinkError::Protocol("offer timed out".into()))?? {
                 Frame::Offer { session, files } => (session, files),
@@ -510,7 +614,13 @@ impl Server {
                 return Err(e);
             }
         };
-        if !(self.decide)(&name, &specs).await {
+        // the same device coming back with the same files continues what it was doing: no second prompt, same transfer on screen
+        let again = {
+            let live = self.sessions.lock().unwrap().values().any(|s| s.peer == fp && s.files.iter().map(|f| &f.spec).eq(specs.iter()));
+            let cut = self.interrupted.lock().unwrap().remove(&fp).is_some_and(|(sp, t)| sp == specs && t.elapsed() < RESUME_WINDOW);
+            live || cut
+        };
+        if !again && !(self.decide)(&name, &specs).await {
             Frame::Deny { reason: "declined".into() }.write(&mut tls).await?;
             return Ok(());
         }
@@ -525,40 +635,105 @@ impl Server {
             }
         };
         let all: u64 = files.iter().map(|f| nchunks(f.spec.size)).sum();
-        let meter = Arc::new(Meter { done: AtomicU64::new(have), total, file: Mutex::new(String::new()) });
+        let meter = Arc::new(Meter { done: AtomicU64::new(have), total, file: Mutex::new(String::new()), moved: AtomicU64::new(0) });
         let remaining = all - resume.iter().map(|r| r.done_ranges.len() as u64).sum::<u64>();
-        let s = Arc::new(Session { peer: fp, files, remaining: AtomicU64::new(remaining), failed: Mutex::new(None), meter: meter.clone() });
+        let s = Arc::new(Session {
+            peer: fp.clone(),
+            files,
+            remaining: AtomicU64::new(remaining),
+            failed: Mutex::new(None),
+            meter: meter.clone(),
+        });
         self.sessions.lock().unwrap().insert(session, s.clone());
+        let mut timed = Timed::new("recv", fp[..8.min(fp.len())].to_string(), &meter);
         let stop = CancellationToken::new();
         let ticker = meter.spawn_ticker(self.ev.clone(), stop.clone());
         let _stop = stop.clone().drop_guard();
-        let r = self.drive(&mut tls, &s, resume).await;
+        let (mut rd, wr) = tokio::io::split(tls);
+        let wr = Arc::new(tokio::sync::Mutex::new(wr));
+        let r = self.drive(&mut rd, &wr, &s, resume).await;
         stop.cancel();
         let _ = ticker.await; // no Progress may follow the terminal event
-        self.sessions.lock().unwrap().remove(&session);
+        let others = {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.remove(&session);
+            sessions.values().any(|o| o.peer == fp) // a retry already took over: this one dying is not news
+        };
         match r {
             Ok(()) => {
+                timed.ok = true;
                 let _ = self.ev.send(Event::Finished);
             }
             Err(LinkError::Cancelled) => {
                 let _ = self.ev.send(Event::Cancelled);
             }
+            Err(LinkError::Lost(m)) => {
+                if !others {
+                    self.interrupted_by(fp, specs, m);
+                }
+            }
             Err(e) => {
-                let _ = Frame::Deny { reason: e.to_string() }.write(&mut tls).await;
+                let _ = Frame::Deny { reason: e.to_string() }.write(&mut *wr.lock().await).await;
                 let _ = self.ev.send(Event::Failed(e.to_string()));
             }
         }
         Ok(())
     }
 
-    async fn drive<S: AsyncRead + AsyncWrite + Unpin>(&self, tls: &mut S, s: &Arc<Session>, resume: Vec<ResumeInfo>) -> Result<()> {
-        Frame::Accept { resume }.write(tls).await?;
+    /// The link dropped mid-transfer: keep the partial data and the screen, and give the sender RESUME_WINDOW to come back.
+    fn interrupted_by(self: &Arc<Self>, fp: String, specs: Vec<FileSpec>, why: String) {
+        let at = tokio::time::Instant::now();
+        self.interrupted.lock().unwrap().insert(fp.clone(), (specs, at));
+        let _ = self.ev.send(Event::Reconnecting { attempt: 0 });
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(RESUME_WINDOW).await;
+            let mut m = me.interrupted.lock().unwrap();
+            if m.get(&fp).is_some_and(|e| e.1 == at) {
+                m.remove(&fp);
+                let _ = me.ev.send(Event::Failed(why));
+            }
+        });
+    }
+
+    async fn drive<R, W>(&self, rd: &mut R, wr: &Arc<tokio::sync::Mutex<W>>, s: &Arc<Session>, resume: Vec<ResumeInfo>) -> Result<()>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Frame::Accept { resume }.write(&mut *wr.lock().await).await?;
+        // Tell the sender what is really on disk, and notice a sender that went quiet (no reset arrives when Wi-Fi just vanishes).
+        let (rstop, lost) = (CancellationToken::new(), CancellationToken::new());
+        let _rstop = rstop.clone().drop_guard();
+        let reporter = {
+            let (m, wr, rstop, lost) = (s.meter.clone(), wr.clone(), rstop.clone(), lost.clone());
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_millis(200));
+                let (mut last, mut since) = (u64::MAX, tokio::time::Instant::now());
+                loop {
+                    tokio::select! { _ = tick.tick() => {}, _ = rstop.cancelled() => break }
+                    let done = m.done.load(Relaxed);
+                    if done != last {
+                        (last, since) = (done, tokio::time::Instant::now());
+                    } else if since.elapsed() > SILENCE {
+                        lost.cancel();
+                        break;
+                    }
+                    if (Frame::Progress { done }).write(&mut *wr.lock().await).await.is_err() {
+                        break;
+                    }
+                }
+            })
+        };
         let mut expect: Vec<Option<[u8; 32]>> = vec![None; s.files.len()];
         loop {
-            let f = Frame::read(tls).await.map_err(|e| match e {
-                LinkError::Io(_) => LinkError::Other("connection lost; partial data kept so the transfer can resume".into()),
-                e => e,
-            });
+            let f = tokio::select! {
+                f = Frame::read(rd) => f.map_err(|e| match e {
+                    LinkError::Io(_) => LinkError::Lost("Connection lost; partial data is kept so the transfer can resume.".into()),
+                    e => e,
+                }),
+                _ = lost.cancelled() => Err(LinkError::Lost("Connection lost; partial data is kept so the transfer can resume.".into())),
+            };
             match f? {
                 Frame::FileDone { file, hash } => {
                     *expect.get_mut(file as usize).ok_or_else(|| LinkError::Protocol("bad file index".into()))? = Some(hash)
@@ -590,7 +765,9 @@ impl Server {
         }
         let (s2, ev) = (s.clone(), self.ev.clone());
         tokio::task::spawn_blocking(move || finalize(&s2, &expect, &ev)).await.map_err(join_err)??;
-        Frame::Done.write(tls).await?;
+        rstop.cancel();
+        let _ = reporter.await;
+        Frame::Done.write(&mut *wr.lock().await).await?;
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 use crate::error::{LinkError, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const CHUNK: u64 = 4 * 1024 * 1024;
 pub const MAX_HEADER: usize = 1024;
 pub const MAX_OFFER: usize = 4 * 1024 * 1024;
@@ -64,6 +64,11 @@ pub enum Frame {
     PairOk {
         name: String,
     },
+    /// Receiver -> sender on the control connection: bytes that are safely on the receiver's disk. The sender shows this,
+    /// not what it has pushed into socket buffers (which ran 30-50% ahead).
+    Progress {
+        done: u64,
+    },
 }
 
 fn put_str(b: &mut Vec<u8>, s: &str) {
@@ -120,6 +125,7 @@ impl Frame {
             Frame::Join { .. } => 9,
             Frame::Pair { .. } => 10,
             Frame::PairOk { .. } => 11,
+            Frame::Progress { .. } => 12,
         }
     }
 
@@ -175,6 +181,7 @@ impl Frame {
                 b.extend_from_slice(proof);
             }
             Frame::PairOk { name } => put_str(&mut b, name),
+            Frame::Progress { done } => b.extend_from_slice(&done.to_le_bytes()),
         }
         let body = b.len() - 5;
         if body > limit(self.tag()) {
@@ -242,6 +249,7 @@ impl Frame {
             9 => Frame::Join { session: r.u64()? },
             10 => Frame::Pair { name: r.str()?, port: r.u16()?, proof: r.hash()? },
             11 => Frame::PairOk { name: r.str()? },
+            12 => Frame::Progress { done: r.u64()? },
             t => return Err(LinkError::Protocol(format!("unknown frame {t}"))),
         };
         Ok(f)
@@ -279,6 +287,7 @@ mod tests {
         rt(Frame::Join { session: 99 }).await;
         rt(Frame::Pair { name: "x".into(), port: 53420, proof: [5; 32] }).await;
         rt(Frame::PairOk { name: "y".into() }).await;
+        rt(Frame::Progress { done: 1 << 40 }).await;
     }
 
     #[tokio::test]

@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -389,7 +390,7 @@ private fun ZtorageMain() {
             enter = morphIn(TransformOrigin(0.5f, 1f)), exit = morphOut(TransformOrigin(0.5f, 1f))) { GlassToast(backdrop, lastToast) }
 
         if (linkOpen) LinkScreen(Links.repo, onSend = { p -> xfer = XferReq(p.id, p.name, null, pendingSend) }, onBack = { linkOpen = false; pendingSend = null }, onToast = say)
-        xfer?.let { x -> TransferScreen(Links.repo, x.peerId, x.peerName, x.incoming, x.preset) { Links.repo.cancel(); xfer = null; if (x.preset != null) { pendingSend = null; linkOpen = false } } }
+        xfer?.let { x -> key(x) { TransferScreen(Links.repo, x.peerId, x.peerName, x.incoming, x.preset) { Links.repo.cancel(); xfer = null; if (x.preset != null) { pendingSend = null; linkOpen = false } } } } // key: a new request must not inherit the previous (finished) screen state
 
         GlassMenu(backdrop, menu, menuAt, onDismiss = { menu = null })
 

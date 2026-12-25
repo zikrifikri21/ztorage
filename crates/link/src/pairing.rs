@@ -22,6 +22,8 @@ pub struct PairInvite {
     pub addrs: Vec<SocketAddr>,
     pub fingerprint: String,
     pub secret: [u8; 16],
+    /// (ssid, password) of a hotspot the scanner should join first. Only ever shown inside the QR.
+    pub wifi: Option<(String, String)>,
 }
 
 fn code_secret(code: &str) -> [u8; 16] {
@@ -55,7 +57,7 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 
 impl PairInvite {
     pub fn new(name: &str, addrs: Vec<SocketAddr>, fingerprint: &str) -> Self {
-        Self { name: name.into(), addrs, fingerprint: fingerprint.into(), secret: random_bytes() }
+        Self { name: name.into(), addrs, fingerprint: fingerprint.into(), secret: random_bytes(), wifi: None }
     }
 
     pub fn to_uri(&self) -> String {
@@ -63,13 +65,16 @@ impl PairInvite {
         for a in &self.addrs {
             u.push_str(&format!("&a={a}"));
         }
+        if let Some((ssid, pass)) = &self.wifi {
+            u.push_str(&format!("&w={}&k={}", pct(ssid), pct(pass)));
+        }
         u
     }
 
     pub fn parse(uri: &str) -> Result<Self> {
         let bad = || LinkError::Other("not a Ztorage pairing code".into());
         let q = uri.trim().strip_prefix("ztorage://pair?").ok_or_else(bad)?;
-        let (mut name, mut fp, mut secret, mut addrs) = (None, None, None, vec![]);
+        let (mut name, mut fp, mut secret, mut addrs, mut ssid, mut pass) = (None, None, None, vec![], None, None);
         for kv in q.split('&') {
             let (k, v) = kv.split_once('=').ok_or_else(bad)?;
             match k {
@@ -77,12 +82,14 @@ impl PairInvite {
                 "fp" => fp = (v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_ascii_lowercase()),
                 "s" => secret = unhex(v).and_then(|b| <[u8; 16]>::try_from(b).ok()),
                 "a" => addrs.push(v.parse().map_err(|_| bad())?),
+                "w" => ssid = unpct(v),
+                "k" => pass = unpct(v),
                 _ => {}
             }
         }
         match (name, fp, secret) {
             (Some(name), Some(fingerprint), Some(secret)) if !addrs.is_empty() && addrs.len() <= 16 => {
-                Ok(Self { name, addrs, fingerprint, secret })
+                Ok(Self { name, addrs, fingerprint, secret, wifi: ssid.zip(pass) })
             }
             _ => Err(bad()),
         }
@@ -100,7 +107,13 @@ impl PairInvite {
         if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err(LinkError::Other("the code is 6 digits".into()));
         }
-        Ok(Self { name: String::new(), addrs: vec![addr], fingerprint: fingerprint_hint.unwrap_or_default(), secret: code_secret(code) })
+        Ok(Self {
+            name: String::new(),
+            addrs: vec![addr],
+            fingerprint: fingerprint_hint.unwrap_or_default(),
+            secret: code_secret(code),
+            wifi: None,
+        })
     }
 
     /// True when `proof` was made with this invite's secret (QR route) or its short code (typed route).
@@ -125,12 +138,17 @@ fn make_proof(secret: &[u8; 16], client_fp: &str, server_fp: &str) -> [u8; 32] {
 pub async fn pair_peer(invite: &PairInvite, id: &Identity, my_name: &str, my_port: u16) -> Result<(Peer, SocketAddr)> {
     let pin = (!invite.fingerprint.is_empty()).then(|| invite.fingerprint.clone());
     let cfg = client_config(id, pin);
-    let mut last = LinkError::Other("no address to connect to".into());
+    let mut tried: Vec<String> = Vec::new();
     for &addr in &invite.addrs {
-        let mut tls = match connect(addr, &cfg).await {
+        // an invite lists every address of the inviter; those on another network never answer, so don't wait the full 15 s
+        let mut tls = match timeout(Duration::from_secs(4), connect(addr, &cfg))
+            .await
+            .map_err(|_| LinkError::Lost(format!("cannot reach {addr}")))
+            .and_then(|r| r)
+        {
             Ok(t) => t,
             Err(e) => {
-                last = e;
+                tried.push(format!("{addr}: {e}"));
                 continue;
             }
         };
@@ -150,7 +168,16 @@ pub async fn pair_peer(invite: &PairInvite, id: &Identity, my_name: &str, my_por
             f => Err(LinkError::Protocol(format!("unexpected {f:?}"))),
         };
     }
-    Err(last)
+    // an expired invite is refused during the TLS handshake, which reads as a cryptic alert
+    if tried.iter().any(|t| t.contains("HandshakeFailure")) {
+        return Err(LinkError::Other("This pairing code has expired. Open Pair a device again on the other device.".into()));
+    }
+    // name every address and why it failed, not just the last one
+    Err(LinkError::Other(if tried.is_empty() {
+        "no address to connect to".into()
+    } else {
+        format!("Couldn't reach the device. Tried {}", tried.join("; "))
+    }))
 }
 
 pub async fn pair_with(invite: &PairInvite, id: &Identity, my_name: &str, my_port: u16, trust: &mut TrustStore) -> Result<Peer> {
@@ -207,6 +234,8 @@ mod tests {
     fn uri_roundtrip() {
         let i = PairInvite::new("Café & PC=1", vec!["10.0.0.2:53420".parse().unwrap()], &"0f".repeat(32));
         assert_eq!(PairInvite::parse(&i.to_uri()).unwrap(), i);
+        let j = PairInvite { wifi: Some(("DIRECT-x & y".into(), "p@ss=w&rd".into())), ..i };
+        assert_eq!(PairInvite::parse(&j.to_uri()).unwrap(), j); // hotspot credentials survive the QR text
     }
     #[test]
     fn parse_rejects_garbage() {

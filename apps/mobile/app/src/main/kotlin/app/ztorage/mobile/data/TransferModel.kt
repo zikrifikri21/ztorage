@@ -1,7 +1,7 @@
 package app.ztorage.mobile.data
 
 /** What the transfer screen shows. Pure, so the progress rules are unit-tested without a device. */
-enum class Phase { Ready, Waiting, Sending, Done, Failed }
+enum class Phase { Ready, Waiting, Sending, Reconnecting, Done, Failed }
 
 data class XferUi(
     val phase: Phase = Phase.Ready,
@@ -25,6 +25,7 @@ data class XferUi(
         is LinkEvent.Progress -> copy(phase = Phase.Sending, done = e.done, total = e.total, file = e.file, speedBps = e.speedBps)
         LinkEvent.Finished -> copy(phase = Phase.Done, done = total, speedBps = 0)
         is LinkEvent.Failed -> copy(phase = Phase.Failed, error = e.message)
+        is LinkEvent.Reconnecting -> if (phase == Phase.Ready) this else copy(phase = Phase.Reconnecting, speedBps = 0)
         is LinkEvent.Offer -> this
     }
 }

@@ -28,8 +28,9 @@ impl LinkBackend {
 }
 
 impl Backend for LinkBackend {
-    fn invite(&self) -> (String, String) {
-        let i = self.node.invite();
+    fn invite(&self, wifi: Option<(String, String)>) -> (String, String) {
+        let mut i = self.node.invite();
+        i.wifi = wifi;
         (i.to_uri(), i.short_code())
     }
     fn pair(&self, uri: &str) -> Result<String, String> {
@@ -67,6 +68,7 @@ impl Backend for LinkBackend {
                 Event::Finished => Ev::Finished,
                 Event::Failed(m) => Ev::Failed(m),
                 Event::Cancelled => Ev::Cancelled,
+                Event::Reconnecting { attempt } => Ev::Reconnecting(attempt),
             })
             .collect()
     }

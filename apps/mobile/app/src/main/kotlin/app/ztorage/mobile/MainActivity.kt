@@ -20,6 +20,8 @@ class MainActivity : ComponentActivity() {
         Prefs.init(this)
         ConnectionStore.init(this)
         app.ztorage.mobile.data.Links.install(this)
+        // Android 13+ drops every notification (the receiving service's too) until this is granted
+        if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         setContent {
             val mode by Prefs.theme.collectAsState()
             ZtorageTheme(dark = when (mode) { ThemeMode.System -> isSystemInDarkTheme(); ThemeMode.Light -> false; ThemeMode.Dark -> true }) { ZtorageApp() }

@@ -45,6 +45,7 @@ pub enum FfiLinkEvent {
     Finished,
     Failed { message: String },
     Cancelled,
+    Reconnecting { attempt: u32 },
 }
 impl From<link::Event> for FfiLinkEvent {
     fn from(e: link::Event) -> Self {
@@ -60,6 +61,7 @@ impl From<link::Event> for FfiLinkEvent {
             link::Event::Finished => Self::Finished,
             link::Event::Failed(message) => Self::Failed { message },
             link::Event::Cancelled => Self::Cancelled,
+            link::Event::Reconnecting { attempt } => Self::Reconnecting { attempt },
         }
     }
 }

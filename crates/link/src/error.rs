@@ -11,6 +11,8 @@ pub enum LinkError {
     /// The peer presented a certificate that is not the one we paired with.
     IdentityChanged,
     Cancelled,
+    /// The link dropped or the peer cannot be reached: worth retrying, partial data is kept.
+    Lost(String),
     Other(String),
 }
 pub type Result<T> = std::result::Result<T, LinkError>;
@@ -34,7 +36,26 @@ impl fmt::Display for LinkError {
             LinkError::Denied(m) => write!(f, "denied: {m}"),
             LinkError::IdentityChanged => f.write_str("device identity changed"),
             LinkError::Cancelled => f.write_str("cancelled"),
-            LinkError::Other(m) => f.write_str(m),
+            LinkError::Lost(m) | LinkError::Other(m) => f.write_str(m),
+        }
+    }
+}
+impl LinkError {
+    /// Wi-Fi blips and unreachable peers are retried; refusals, cancels and bad data are not.
+    pub fn transient(&self) -> bool {
+        match self {
+            LinkError::Io(e) => matches!(
+                e.kind(),
+                K::UnexpectedEof
+                    | K::ConnectionReset
+                    | K::ConnectionAborted
+                    | K::BrokenPipe
+                    | K::TimedOut
+                    | K::NotConnected
+                    | K::ConnectionRefused
+            ),
+            LinkError::Lost(_) => true,
+            _ => false,
         }
     }
 }

@@ -40,4 +40,12 @@ class TransferModelTest {
         val s = XferUi(files = files).started().on(LinkEvent.Finished).on(LinkEvent.Progress(400, 400, "b.bin", 0))
         assertEquals(Phase.Done, s.phase)
     }
+
+    @Test fun droppedLinkReconnectsAndProgressResumesInTheSameTransfer() {
+        val cut = XferUi(files = files).started().on(LinkEvent.Progress(100, 400, "a.bin", 0)).on(LinkEvent.Reconnecting(1))
+        assertEquals(Phase.Reconnecting, cut.phase)
+        val back = cut.on(LinkEvent.Progress(200, 400, "a.bin", 0))
+        assertEquals(Phase.Sending, back.phase)
+        assertEquals(0.5f, back.fraction, 0.0001f)
+    }
 }

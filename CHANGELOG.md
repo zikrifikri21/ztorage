@@ -5,6 +5,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
+### Changed
+- Device transfer protocol v2: both devices must run the same Ztorage version (older ones say "incompatible version").
+- The sender's percentage now follows what the receiver has actually saved. Before it ran 30-50% ahead because it counted bytes pushed into socket buffers.
+
+### Added
+- A dropped link (Wi-Fi blip, device asleep) is retried for about a minute and resumes where it stopped, on the same screen and without asking the receiver again.
+- Android: notifications when a transfer finishes, fails, or an offer arrives, and the runtime permission Android 13+ needs for them.
+- Desktop (Windows): "No Wi-Fi? Share my hotspot" in Pair a device starts the Windows Mobile hotspot (5 GHz when supported) and puts its name and password in the QR. Android joins it (after a system confirmation) and pairs in one scan. A hotspot between two devices is a single hop, about twice as fast as going through a router.
+  The Pair a device card now has two clear modes, "Same Wi-Fi" and "This PC's hotspot", with a "Hotspot on" badge, the network name and a tip that the phone's hotspot is faster.
+  The hotspot the app turned on is switched off again 90 s after the last device leaves (5 min if none joined) and when the app closes; one you had already on is left alone.
+- A transfer log (`transfers.log` next to the app's link data): one line per transfer with size, time and MiB/s.
+- Pairing invites list every address of the inviting device, and each is tried for 4 s instead of 15 s.
+
+### Fixed
+- Android: a second incoming transfer no longer shows the previous one's 100% screen.
+
 ## [0.6.1] - 2026-12-23
 
 ### Fixed

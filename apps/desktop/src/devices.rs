@@ -23,11 +23,12 @@ pub enum Ev {
     Finished,
     Failed(String),
     Cancelled,
+    Reconnecting(u32),
 }
 
 pub trait Backend: Send + Sync {
-    /// (`ztorage://pair?...` uri, 6-digit code)
-    fn invite(&self) -> (String, String);
+    /// (`ztorage://pair?...` uri, 6-digit code); `wifi` = hotspot (ssid, password) the scanner should join first.
+    fn invite(&self, wifi: Option<(String, String)>) -> (String, String);
     fn pair(&self, uri: &str) -> Result<String, String>;
     fn devices(&self) -> Vec<Device>;
     /// Starts a transfer and returns its handle.
@@ -61,9 +62,13 @@ pub struct State {
     devices: Vec<Device>,
     polled: Option<Instant>,
     invite: Option<(String, String)>,
+    invite_wifi: Option<(String, String)>,
+    invite_at: Option<Instant>,
+    hotspot_asked: Option<Instant>,
     show_pair: bool,
     paste: String,
     pairing: Option<mpsc::Receiver<Result<String, String>>>,
+    hotspot: Option<mpsc::Receiver<Result<(String, String), String>>>,
     offer: Option<Offer>,
     prog: Option<Prog>,
     cards: Vec<(String, Rect)>,
@@ -82,6 +87,17 @@ pub fn fmt_speed(bps: u64) -> String {
 }
 
 impl App {
+    /// Start (or re-confirm) this PC's hotspot on a worker thread; `link_tick` picks up the result.
+    fn start_hotspot(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::local::hotspot::credentials());
+            ctx.request_repaint();
+        });
+        (self.dev.hotspot, self.dev.hotspot_asked) = (Some(rx), Some(Instant::now()));
+    }
+
     pub fn receive_dir(&self) -> PathBuf {
         let s = &self.settings.receive;
         if s.is_empty() { dirs::download_dir().unwrap_or_default().join("Ztorage") } else { PathBuf::from(s) }
@@ -119,6 +135,11 @@ impl App {
                     self.dev.prog = None;
                     self.toast(ToastKind::Error, "Transfer failed", m);
                 }
+                Ev::Reconnecting(n) => {
+                    if n <= 1 {
+                        self.toast(ToastKind::Info, "Connection lost", "Reconnecting; the transfer resumes by itself.");
+                    }
+                }
                 Ev::Cancelled => {
                     self.dev.prog = None;
                     self.toast(ToastKind::Info, "Transfer cancelled", "");
@@ -128,6 +149,36 @@ impl App {
         if self.dev.polled.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
             self.dev.devices = b.devices();
             self.dev.polled = Some(Instant::now());
+        }
+        // an invite dies after 10 minutes in the engine; the QR on screen must not outlive it
+        if self.dev.show_pair && self.dev.invite_at.is_some_and(|t| t.elapsed() > Duration::from_secs(300)) {
+            self.dev.invite = Some(b.invite(self.dev.invite_wifi.clone()));
+            self.dev.invite_at = Some(Instant::now());
+        }
+        // a QR that carries the hotspot is useless once the hotspot is off: while it is on screen, ask Windows again now and then
+        if self.dev.show_pair
+            && self.dev.invite_wifi.is_some()
+            && self.dev.hotspot.is_none()
+            && self.dev.hotspot_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60))
+        {
+            self.start_hotspot();
+        }
+        if let Some(rx) = &self.dev.hotspot
+            && let Ok(r) = rx.try_recv()
+        {
+            self.dev.hotspot = None;
+            match r {
+                Ok(w) => {
+                    // same hotspot as before: keep the QR the other device may be scanning
+                    if self.dev.invite_wifi.as_ref() != Some(&w) {
+                        self.dev.invite = Some(b.invite(Some(w.clone())));
+                        (self.dev.invite_wifi, self.dev.invite_at) = (Some(w), Some(Instant::now()));
+                    }
+                }
+                Err(e) => {
+                    self.toast(ToastKind::Error, "Hotspot unavailable", e);
+                }
+            }
         }
         if let Some(rx) = &self.dev.pairing
             && let Ok(r) = rx.try_recv()
@@ -200,7 +251,8 @@ impl App {
                             if ui::button(ui, &p, ui::Kind::Primary, Some("plus"), "Pair a device").clicked() {
                                 self.dev.show_pair = !self.dev.show_pair;
                                 if self.dev.show_pair {
-                                    self.dev.invite = Some(b.invite());
+                                    self.dev.invite = Some(b.invite(None));
+                                    (self.dev.invite_wifi, self.dev.invite_at) = (None, Some(Instant::now()));
                                 }
                             }
                         });
@@ -271,6 +323,41 @@ impl App {
             ui.label(ui::strong("Pair a device").size(16.0));
             ui.label(ui::muted(&p, "On the other device open Devices and scan this code, or paste the invite link below."));
             ui.add_space(8.0);
+            let hot = self.dev.invite_wifi.is_some() || self.dev.hotspot.is_some();
+            if cfg!(windows) {
+                // two ways to connect: the active one is filled, the other is an outline
+                ui.horizontal(|ui| {
+                    let kind = |on: bool| if on { ui::Kind::Primary } else { ui::Kind::Outline };
+                    if ui::button(ui, &p, kind(!hot), None, "Same Wi-Fi").clicked() && hot {
+                        self.dev.invite = Some(b.invite(None));
+                        (self.dev.invite_wifi, self.dev.invite_at, self.dev.hotspot) = (None, Some(Instant::now()), None);
+                    }
+                    let label = if self.dev.hotspot.is_some() && self.dev.invite_wifi.is_none() { "Starting hotspot…" } else { "This PC's hotspot" };
+                    if ui::button(ui, &p, kind(hot), None, label).clicked() && !hot {
+                        self.start_hotspot();
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            match (&self.dev.invite_wifi, hot) {
+                (Some((ssid, _)), _) => {
+                    ui.horizontal(|ui| {
+                        ui::badge(ui, &p, "Hotspot on");
+                        ui.label(ui::muted(&p, ssid.as_str()));
+                    });
+                    ui.label(ui::muted(
+                        &p,
+                        "Scanning joins the other device to this PC's hotspot, then pairs. It turns off by itself when nobody is connected.\nFaster: turn on the phone's hotspot, connect this PC to it, then use Same Wi-Fi.",
+                    ));
+                }
+                (None, true) => {
+                    ui.label(ui::muted(&p, "Turning the hotspot on…"));
+                }
+                (None, false) => {
+                    ui.label(ui::muted(&p, "Both devices must be on the same Wi-Fi."));
+                }
+            }
+            ui.add_space(6.0);
             if let Some((uri, code)) = self.dev.invite.clone() {
                 let (n, cells) = qr_cells(&uri);
                 if n > 0 {

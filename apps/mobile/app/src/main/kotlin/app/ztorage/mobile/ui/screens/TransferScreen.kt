@@ -200,7 +200,7 @@ private class Sim {
                 val r0 = w * .62f; val y0 = h - 200f * dens + r0
                 tx = w / 2 + (dx - w / 2) * e; ty = y0 + (h * .55f - y0) * e; tr = r0 + (w * .24f - r0) * e
             }
-            Phase.Waiting, Phase.Sending -> { tx = w / 2; ty = h * .40f + sin(now * 1.4f) * 3f * dens; tr = w * .20f }
+            Phase.Waiting, Phase.Sending, Phase.Reconnecting -> { tx = w / 2; ty = h * .40f + sin(now * 1.4f) * 3f * dens; tr = w * .20f }
             Phase.Done -> { tx = w / 2; ty = h * .40f; tr = w * .13f }
             Phase.Failed -> { tx = w / 2; ty = h * .40f; tr = w * .11f }
         }
@@ -359,6 +359,7 @@ fun TransferScreen(link: LinkRepository, peerId: String, peerName: String, incom
             Phase.Ready -> if (ui.files.isEmpty()) { title = "Send to $peerName"; sub = "Choose files, then swipe up" } else { title = if (ui.files.size == 1) ui.files[0].name else "${ui.files.size} files ready"; sub = "${formatSize(ui.files.sumOf { it.size })} · swipe up to send" }
             Phase.Waiting -> { title = "Waiting for $peerName"; sub = "Accept the transfer on the other device" }
             Phase.Sending -> { title = if (ui.finalizing) "Finishing up…" else if (receiving) "Receiving from $peerName" else "Sending to $peerName"; sub = if (ui.finalizing) "$peerName is verifying and saving the files" else ui.file.ifEmpty { " " } + if (ui.speedBps > 0) " · ${formatSize(ui.speedBps)}/s" else "" }
+            Phase.Reconnecting -> { title = "Connection lost"; sub = "Reconnecting to $peerName. The transfer continues where it stopped." }
             Phase.Done -> { title = if (receiving) "Received" else "Sent"; sub = "${ui.files.size.coerceAtLeast(1)} file${if (ui.files.size == 1) "" else "s"} · ${formatSize(ui.total)}" }
             Phase.Failed -> { title = "Transfer failed"; sub = ui.error }
         }
@@ -367,7 +368,7 @@ fun TransferScreen(link: LinkRepository, peerId: String, peerName: String, incom
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 260.dp)) {
                     Text(title, color = cs.onBackground, fontSize = 22.sp, maxLines = 2, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                     if (big.isNotEmpty()) Text(big, color = cs.onBackground, fontSize = 44.sp, fontWeight = FontWeight.Bold)
-                    if (ui.phase == Phase.Sending || ui.phase == Phase.Waiting) Box(Modifier.fillMaxWidth(.7f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(cs.onBackground.copy(alpha = .15f))) {
+                    if (ui.phase == Phase.Sending || ui.phase == Phase.Waiting || ui.phase == Phase.Reconnecting) Box(Modifier.fillMaxWidth(.7f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(cs.onBackground.copy(alpha = .15f))) {
                         Box(Modifier.fillMaxHeight().fillMaxWidth(ui.fraction.coerceAtLeast(.02f)).background(cs.primary))
                     }
                     Text(sub, color = cs.onBackground.copy(alpha = .7f), fontSize = 14.sp, textAlign = TextAlign.Center, maxLines = 2)
@@ -379,7 +380,7 @@ fun TransferScreen(link: LinkRepository, peerId: String, peerName: String, incom
                         OutlinedButton(onClick = ::choose, colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.onBackground)) { Text("Choose files") }
                         Button(onClick = ::send, enabled = ui.files.isNotEmpty(), colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color.Black, disabledContainerColor = cs.onBackground.copy(alpha = .12f), disabledContentColor = cs.onBackground.copy(alpha = .45f))) { Text("Send") }
                     }
-                    Phase.Waiting, Phase.Sending -> TextButton(onClick = { link.cancel(); onClose() }) { Text("Cancel") }
+                    Phase.Waiting, Phase.Sending, Phase.Reconnecting -> TextButton(onClick = { link.cancel(); onClose() }) { Text("Cancel") }
                     Phase.Done -> {
                         if (!receiving && paths.isNotEmpty()) OutlinedButton(onClick = ::send, colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.onBackground)) { Text("Send again") }
                         Button(onClick = onClose) { Text("Done") }

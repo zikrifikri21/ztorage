@@ -29,6 +29,9 @@ class CoreLinkRepository(private val ctx: Context, private val scope: CoroutineS
     private var node: FfiLinkNode? = null
     private var handle: ULong? = null
     private var poll: Job? = null
+    private val notifier = LinkNotifier(ctx.applicationContext)
+    private var peerName = ""      // who the current transfer is with, for the result notification
+    private var outgoing = false
 
     override val peers: StateFlow<List<LinkPeer>> = _peers
     override val inviteUri: StateFlow<String?> = _invite
@@ -39,11 +42,16 @@ class CoreLinkRepository(private val ctx: Context, private val scope: CoroutineS
     private val listener = object : LinkListener {
         override fun onEvent(e: FfiLinkEvent) {
             when (e) {
-                is FfiLinkEvent.Offered -> _events.tryEmit(LinkEvent.Offer(e.id.toString(), e.from, e.files.map { LinkFile(it.relPath, it.size.toLong()) }))
+                is FfiLinkEvent.Offered -> {
+                    outgoing = false; peerName = e.from
+                    notifier.offer(e.from, e.files.size)
+                    _events.tryEmit(LinkEvent.Offer(e.id.toString(), e.from, e.files.map { LinkFile(it.relPath, it.size.toLong()) }))
+                }
                 is FfiLinkEvent.Progress -> _events.tryEmit(LinkEvent.Progress(e.done.toLong(), e.total.toLong(), e.file, e.speedBps.toLong()))
-                is FfiLinkEvent.Finished -> _events.tryEmit(LinkEvent.Finished)
-                is FfiLinkEvent.Failed -> _events.tryEmit(LinkEvent.Failed(e.message))
+                is FfiLinkEvent.Finished -> { if (outgoing) notifier.sent(peerName) else notifier.received(peerName); _events.tryEmit(LinkEvent.Finished) }
+                is FfiLinkEvent.Failed -> { notifier.failed(e.message); _events.tryEmit(LinkEvent.Failed(e.message)) }
                 is FfiLinkEvent.Cancelled -> _events.tryEmit(LinkEvent.Failed("Cancelled"))
+                is FfiLinkEvent.Reconnecting -> _events.tryEmit(LinkEvent.Reconnecting(e.attempt.toInt()))
                 else -> Unit
             }
         }
@@ -82,11 +90,16 @@ class CoreLinkRepository(private val ctx: Context, private val scope: CoroutineS
 
     override suspend fun pair(uri: String): String? = withContext(Dispatchers.IO) {
         val n = node ?: return@withContext "Device transfer isn't running"
+        // a QR from a PC sharing its hotspot also carries the hotspot's name and password (w, k): join it before pairing
+        val q = android.net.Uri.parse(uri.trim())
+        val ssid = q.getQueryParameter("w")
+        if (ssid == null) WifiJoin.release(ctx) else WifiJoin.join(ctx, ssid, q.getQueryParameter("k").orEmpty())?.let { return@withContext it }
         runCatching { n.pair(uri) }.fold({ refresh(false); null }, { it.message ?: "Pairing failed" })
     }
 
     override fun send(peerId: String, paths: List<String>) {
         val n = node ?: return
+        outgoing = true; peerName = _peers.value.firstOrNull { it.id == peerId }?.name ?: "device"
         scope.launch { handle = runCatching { n.send(peerId, paths) }.getOrNull() }
     }
 

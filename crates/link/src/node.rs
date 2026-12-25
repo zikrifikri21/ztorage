@@ -1,11 +1,11 @@
 //! `LinkNode`: the one object apps use. Owns identity, trust store, listener, discovery and a private tokio runtime, so
 //! the API is plain blocking/non-blocking calls usable from egui (no runtime) and from Kotlin through UniFFI.
 use crate::discovery::Discovery;
-use crate::error::Result;
+use crate::error::{LinkError, Result};
 use crate::identity::{Identity, Peer, TrustStore};
 use crate::pairing::{PairInvite, pair_peer};
 use crate::tls::{client_config, server_config};
-use crate::transfer::{Decide, Event, Hooks, PairHandler, Sender, Server, send_with};
+use crate::transfer::{Decide, Event, Hooks, PairHandler, Sender, Server, send_attempt};
 use futures::FutureExt;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_PORT: u16 = 53420;
 const STREAMS: usize = 4;
+/// Retries after the link drops (Wi-Fi blip, device asleep): 2+4+6+8+10+10+10+10 s of waiting, resuming where it stopped.
+const RETRIES: u32 = 8;
 const INVITE_TTL: Duration = Duration::from_secs(600);
 const CONSENT_TTL: Duration = Duration::from_secs(120);
 
@@ -49,13 +51,21 @@ pub struct LinkNode {
     discovery: Option<Discovery>,
 }
 
-/// Primary outbound IPv4 (UDP connect sends nothing, it only asks the OS which interface routes out).
-// ponytail: one interface only; enumerate all interfaces if multi-homed hosts matter.
-fn local_ip() -> Option<IpAddr> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+/// This device's IPv4 addresses, the routed one first. All of them go in an invite: a PC sharing its hotspot has one address
+/// on its own Wi-Fi and another on the hotspot, and the scanner can only reach the one on its side.
+/// (UDP connect sends nothing, it only asks the OS which interface routes out; with no default route we list interfaces only.)
+fn lan_ips() -> Vec<IpAddr> {
+    let routed =
+        std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr())).ok().map(|a| a.ip());
+    let all = if_addrs::get_if_addrs().unwrap_or_default().into_iter().map(|i| i.ip());
+    let mut out: Vec<IpAddr> = vec![];
+    for ip in routed.into_iter().chain(all) {
+        if matches!(ip, IpAddr::V4(v) if !v.is_unspecified() && !v.is_loopback() && !v.is_link_local()) && !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out.truncate(6);
+    out
 }
 
 impl LinkNode {
@@ -63,6 +73,7 @@ impl LinkNode {
         std::fs::create_dir_all(&download_dir)?;
         let id = Identity::load_or_create(&dir, &device_name)?;
         let trust = TrustStore::open(&dir)?;
+        crate::transfer::set_log(dir.join("transfers.log"));
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("ztorage-link").build()?;
         let listener = rt.block_on(async {
             match TcpListener::bind(("0.0.0.0", DEFAULT_PORT)).await {
@@ -187,7 +198,7 @@ impl LinkNode {
     /// A fresh one-time invite (valid 10 minutes, consumed by the first successful pairing).
     pub fn invite(&self) -> PairInvite {
         let i = &self.inner;
-        let mut addrs: Vec<SocketAddr> = local_ip().into_iter().map(|ip| SocketAddr::new(ip, i.port)).collect();
+        let mut addrs: Vec<SocketAddr> = lan_ips().into_iter().map(|ip| SocketAddr::new(ip, i.port)).collect();
         if addrs.is_empty() {
             addrs.push(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), i.port));
         }
@@ -225,25 +236,38 @@ impl LinkNode {
         self.peers().into_iter().filter_map(|p| addrs.get(&p.fingerprint).and_then(|a| a.first().copied()).map(|a| (p, a))).collect()
     }
 
-    /// Start sending; progress and the outcome arrive through `subscribe()`.
+    /// Start sending; progress and the outcome arrive through `subscribe()`. A dropped link is retried and resumed.
     pub fn send(&self, peer_fp: &str, paths: Vec<PathBuf>) -> TransferHandle {
+        self.send_hooked(peer_fp, paths, None)
+    }
+
+    /// `hooks` (tests only) apply to the first attempt; later attempts run clean.
+    fn send_hooked(&self, peer_fp: &str, paths: Vec<PathBuf>, mut hooks: Option<Arc<Hooks>>) -> TransferHandle {
         let h = TransferHandle { id: self.inner.next.fetch_add(1, Relaxed), cancel: CancellationToken::new() };
         let (i, fp, cancel) = (self.inner.clone(), peer_fp.to_string(), h.cancel.clone());
         self.rt().spawn(async move {
-            let cands = i.addrs.lock().unwrap().get(&fp).cloned().unwrap_or_default();
-            let mut chosen = None;
-            for a in cands {
-                if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(a)).await {
-                    chosen = Some(a);
-                    break;
+            let mut attempt = 0u32;
+            let r = loop {
+                let hk = hooks.take().unwrap_or_default();
+                let r = tokio::select! {
+                    r = i.attempt(&fp, &paths, &hk, attempt == 0) => r,
+                    _ = cancel.cancelled() => Err(LinkError::Cancelled),
+                };
+                match r {
+                    Err(e) if e.transient() && attempt < RETRIES => {
+                        attempt += 1;
+                        let _ = i.ev.send(Event::Reconnecting { attempt });
+                        let wait = Duration::from_secs((2 * attempt as u64).min(10));
+                        tokio::select! { _ = tokio::time::sleep(wait) => {}, _ = cancel.cancelled() => break Err(LinkError::Cancelled) }
+                    }
+                    r => break r,
                 }
-            }
-            let Some(addr) = chosen else {
-                let _ = i.ev.send(Event::Failed("device not reachable on this network".into()));
-                return;
             };
-            let cfg = client_config(&i.id, Some(fp));
-            let _ = send_with(addr, cfg, &i.name, paths, STREAMS, i.ev.clone(), cancel, Arc::new(Hooks::default())).await;
+            let _ = i.ev.send(match r {
+                Ok(()) => Event::Finished,
+                Err(LinkError::Cancelled) => Event::Cancelled,
+                Err(e) => Event::Failed(e.to_string()),
+            });
         });
         h
     }
@@ -286,6 +310,22 @@ impl Drop for LinkNode {
 }
 
 impl Inner {
+    /// One try: find a reachable address (discovery may have refreshed it since the last try) and send. No terminal event.
+    async fn attempt(&self, fp: &str, paths: &[PathBuf], hooks: &Arc<Hooks>, first: bool) -> Result<()> {
+        let cands = self.addrs.lock().unwrap().get(fp).cloned().unwrap_or_default();
+        let mut chosen = None;
+        for a in cands {
+            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(a)).await {
+                chosen = Some(a);
+                break;
+            }
+        }
+        let msg = "device not reachable on this network".to_string();
+        // a device that was never reachable is a plain failure; one that dropped mid-transfer is worth waiting for
+        let addr = chosen.ok_or(if first { LinkError::Other(msg) } else { LinkError::Lost(msg) })?;
+        send_attempt(addr, client_config(&self.id, Some(fp.to_string())), &self.name, paths.to_vec(), STREAMS, &self.ev, hooks).await
+    }
+
     fn live_invites(&self) -> Vec<PairInvite> {
         let mut v = self.invites.lock().unwrap();
         v.retain(|(_, t)| t.elapsed() < INVITE_TTL);
@@ -323,6 +363,51 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         out.into_iter().flatten().collect()
+    }
+
+    /// A dropped link resumes by itself: one consent prompt, a Reconnecting notice on both sides, and the file arrives intact.
+    #[test]
+    fn dropped_link_reconnects_and_resumes_without_asking_again() {
+        let (ba, bb) = (tmp("ra"), tmp("rb"));
+        let a = LinkNode::start(ba.join("state"), "Alpha".into(), ba.join("dl")).unwrap();
+        let b = LinkNode::start(bb.join("state"), "Beta".into(), bb.join("dl")).unwrap();
+        let (ra, rb) = (a.subscribe(), b.subscribe());
+        b.pair(&a.invite().to_uri()).unwrap();
+        let data: Vec<u8> = (0..20 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect(); // 5 chunks
+        std::fs::write(bb.join("big.bin"), &data).unwrap();
+        let hooks = Arc::new(Hooks::default());
+        hooks.drop_after_chunks.store(2, Relaxed);
+        b.send_hooked(&a.fingerprint(), vec![bb.join("big.bin")], Some(hooks));
+
+        let (mut offers, mut a_reconnect, mut b_reconnect) = (0, false, false);
+        let (mut a_end, mut b_end) = (None, None);
+        let end = Instant::now() + Duration::from_secs(60);
+        while a_end.is_none() || b_end.is_none() {
+            assert!(Instant::now() < end, "timeout");
+            while let Ok(e) = ra.try_recv() {
+                match e {
+                    Event::Offered { id, .. } => {
+                        offers += 1;
+                        a.respond(id, true);
+                    }
+                    Event::Reconnecting { .. } => a_reconnect = true,
+                    e @ (Event::Finished | Event::Failed(_) | Event::Cancelled) => a_end = Some(e),
+                    _ => {}
+                }
+            }
+            while let Ok(e) = rb.try_recv() {
+                match e {
+                    Event::Reconnecting { .. } => b_reconnect = true,
+                    e @ (Event::Finished | Event::Failed(_) | Event::Cancelled) => b_end = Some(e),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(a_end, Some(Event::Finished)) && matches!(b_end, Some(Event::Finished)), "{a_end:?} / {b_end:?}");
+        assert_eq!(offers, 1, "the retry must not ask the receiver again");
+        assert!(a_reconnect && b_reconnect, "both sides should have shown the reconnect state");
+        assert_eq!(std::fs::read(ba.join("dl/big.bin")).unwrap(), data);
     }
 
     #[test]

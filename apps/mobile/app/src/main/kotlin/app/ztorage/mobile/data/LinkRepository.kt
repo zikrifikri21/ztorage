@@ -20,6 +20,8 @@ sealed interface LinkEvent {
     data class Offer(val offerId: String, val peerName: String, val files: List<LinkFile>) : LinkEvent
     data class Progress(val done: Long, val total: Long, val file: String, val speedBps: Long) : LinkEvent
     data object Finished : LinkEvent
+    /** The link dropped; the transfer resumes by itself, this is not a failure. */
+    data class Reconnecting(val attempt: Int) : LinkEvent
     data class Failed(val message: String) : LinkEvent
 }
 

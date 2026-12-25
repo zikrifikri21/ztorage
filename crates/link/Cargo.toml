@@ -1,6 +1,6 @@
 [package]
 name = "ztorage-link"
-version = "0.6.1"
+version = "0.7.0"
 description = "Local device-to-device file transfer for Ztorage: pinned mutual TLS, parallel streams, resume."
 authors = ["Ztorage contributors"]
 license = "MIT"
@@ -17,6 +17,7 @@ blake3 = "1"
 sha2 = "0.10"
 hmac = "0.12"
 mdns-sd = "0.23"
+if-addrs = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio-util = "0.7"
